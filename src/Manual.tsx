@@ -31,7 +31,7 @@ export default function Manual({ onBack }: { onBack: () => void }) {
             </div>
             <h1 className="text-4xl font-bold text-white print:text-black mb-2">Manuale d'Uso & Installazione</h1>
             <h2 className="text-xl text-blue-400 print:text-blue-600 font-semibold">AI Movie Studio</h2>
-            <p className="text-neutral-500 print:text-gray-600 mt-2">Ideato da Fiore Luongo • Ultimo aggiornamento: Aprile 2026</p>
+            <p className="text-neutral-500 print:text-gray-600 mt-2">Progettato e sviluppato da Fiore Luongo • Ultimo aggiornamento: Aprile 2026</p>
           </div>
 
           <section className="space-y-4">

@@ -21,6 +21,12 @@ const VIDEO_EXTENSIONS = [
 
 const DIRTY_PATTERN = /(1080p|720p|2160p|4k|bluray|bdrip|brrip|dvdrip|web-dl|webrip|x264|h264|hevc|x265|ita|eng|dts|ac3|aac|multisub|remux|xvid|divx|h265|h.264|h.265|10bit|hdr|dovi|vision|atvp|amzn|netflix|nf|dnp|dsnp|cyber|iamable|juggs|rarbg|ettv|tpx|tgx|psa|qxr|yify|yts|evans|galaxy|mkv|mp4|avi)/i;
 
+interface Actor {
+  name: string;
+  role?: string;
+  thumb?: string;
+}
+
 interface MetadataEditorProps {
   onBack: () => void;
 }
@@ -31,14 +37,20 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
   const [selectedVideo, setSelectedVideo] = useState<{name: string, handle: any, parentHandle: any, path: string} | null>(null);
   const [loading, setLoading] = useState(false);
   const [posterUrl, setPosterUrl] = useState<string | null>(null);
+  const [fanartUrl, setFanartUrl] = useState<string | null>(null);
   
   const [error, setError] = useState('');
   const [isSecurityError, setIsSecurityError] = useState(false);
   const [isIframe, setIsIframe] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
-  const [bulkPosterLoading, setBulkPosterLoading] = useState(false);
   const [bulkProgress, setBulkProgress] = useState({ current: 0, total: 0, lastFile: '' });
   const [saveStatus, setSaveStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
+  
+  // Custom batch configuration states
+  const [bulkMode, setBulkMode] = useState<'all' | 'nfo' | 'images'>('all');
+  const [overwriteNfo, setOverwriteNfo] = useState(false);
+  const [overwriteImages, setOverwriteImages] = useState(false);
+  const [activeTab, setActiveTab] = useState<'poster' | 'fanart'>('poster');
   
   const parseNfo = (xmlText: string) => {
     const parser = new DOMParser();
@@ -49,13 +61,26 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
       return node ? node.textContent || '' : '';
     };
 
+    const parsedActors: Actor[] = [];
+    const actorNodes = xmlDoc.getElementsByTagName('actor');
+    for (let i = 0; i < actorNodes.length; i++) {
+      const node = actorNodes[i];
+      const nameNode = node.getElementsByTagName('name')[0];
+      const name = nameNode ? nameNode.textContent?.trim() : node.textContent?.trim();
+      const role = node.getElementsByTagName('role')[0]?.textContent?.trim() || '';
+      const thumb = node.getElementsByTagName('thumb')[0]?.textContent?.trim() || '';
+      if (name) {
+        parsedActors.push({ name, role, thumb });
+      }
+    }
+
     return {
       name: getText('title'),
       releaseDate: getText('year') || getText('premiered')?.substring(0, 10),
       description: getText('plot'),
       genre: getText('genre'),
       director: getText('director'),
-      actors: Array.from(xmlDoc.getElementsByTagName('actor')).map(a => a.getElementsByTagName('name')[0]?.textContent || '').filter(Boolean).join(', '),
+      actors: parsedActors,
       tagline: getText('tagline'),
     };
   };
@@ -70,7 +95,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
     contentRating: 'No Rating',
     definition: 'HD',
     episodeName: '',
-    actors: '',
+    actors: [] as Actor[],
     director: '',
     screenwriters: '',
     tagline: '',
@@ -80,6 +105,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const posterInputRef = useRef<HTMLInputElement>(null);
+  const fanartInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setIsIframe(window.self !== window.top);
@@ -123,79 +149,6 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
       console.error("Error scanning directory:", e);
     }
     return foundFiles;
-  };
-
-  const handleBulkPosters = async () => {
-    if (videoFiles.length === 0) {
-      alert("Nessun file video caricato.");
-      return;
-    }
-
-    const confirmBulk = window.confirm(`Stai per cercare e scaricare le locandine per tutti i ${videoFiles.length} film. L'IA cercherà i link diretti alle immagini. Nota: Alcuni download potrebbero fallire per restrizioni di sicurezza (CORS). Continuare?`);
-    if (!confirmBulk) return;
-
-    setBulkPosterLoading(true);
-    setBulkProgress({ current: 0, total: videoFiles.length, lastFile: '' });
-
-    try {
-      for (let i = 0; i < videoFiles.length; i++) {
-        const video = videoFiles[i];
-        setBulkProgress(prev => ({ ...prev, current: i + 1, lastFile: video.name }));
-
-        try {
-          const baseName = video.name.substring(0, video.name.lastIndexOf('.'));
-          
-          // 1. Check if poster already exists
-          const posterExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
-          const posterNames = [`${baseName}-poster`, 'poster', 'folder'];
-          let exists = false;
-          for (const pName of posterNames) {
-            for (const ext of posterExtensions) {
-              try {
-                await video.parentHandle.getFileHandle(`${pName}${ext}`);
-                exists = true;
-                break;
-              } catch { continue; }
-            }
-            if (exists) break;
-          }
-          if (exists) continue;
-
-          // 2. Ask AI for a poster URL
-          const prompt = `Find a direct, public, high-quality image URL for the movie poster of "${baseName}". Respond ONLY with a JSON object: {"posterUrl": "URL"}. Use reliable sources like TMDB.`;
-          
-          const ai = getGenAI();
-          const result = await ai.models.generateContent({
-            model: 'gemini-3-flash-preview',
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            config: { responseMimeType: "application/json" }
-          });
-
-          const responseText = result.text;
-          if (responseText) {
-            const data = JSON.parse(responseText);
-            if (data.posterUrl) {
-              // 3. Attempt to download and save
-              const response = await fetch(data.posterUrl);
-              const blob = await response.blob();
-              
-              const posterHandle = await video.parentHandle.getFileHandle(`${baseName}-poster.jpg`, { create: true });
-              const pWritable = await posterHandle.createWritable();
-              await pWritable.write(blob);
-              await pWritable.close();
-            }
-          }
-          await new Promise(resolve => setTimeout(resolve, 800));
-        } catch (err) {
-          console.error(`Errore poster bulk per ${video.name}:`, err);
-        }
-      }
-      alert("Download Bulk Locandine completato!");
-    } catch (error) {
-      console.error("Errore generale Bulk Posters:", error);
-    } finally {
-      setBulkPosterLoading(false);
-    }
   };
 
   const handleFolderSelect = async () => {
@@ -289,12 +242,13 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
       description: '',
       genre: '',
       director: '',
-      actors: '',
+      actors: [] as Actor[],
       tagline: '',
       releaseDate: '',
       comments: ''
     }));
     setPosterUrl(null);
+    setFanartUrl(null);
 
     try {
       // 1. Cerca file NFO
@@ -333,6 +287,22 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         }
         if (foundPoster) break;
       }
+
+      // 3. Cerca Fanart / Sfondo
+      const fanartNames = [`${baseName}-fanart`, 'fanart', 'backdrop', `${baseName}-backdrop`];
+      let foundFanart = false;
+      for (const fName of fanartNames) {
+        for (const ext of posterExtensions) {
+          try {
+            const fHandle = await video.parentHandle.getFileHandle(`${fName}${ext}`);
+            const fFile = await fHandle.getFile();
+            setFanartUrl(URL.createObjectURL(fFile));
+            foundFanart = true;
+            break;
+          } catch { continue; }
+        }
+        if (foundFanart) break;
+      }
     } catch (e) {
       console.error("Errore caricamento metadati esistenti:", e);
     } finally {
@@ -370,11 +340,13 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         - name (Cleaned original title)
         - releaseDate (YYYY-MM-DD)
         - genre (Comma separated, e.g., "Azione, Fantascienza" if Italian)
-        - actors (Comma separated list of main actors)
+        - actors (An array of objects: [{"name": "Actor Name", "role": "Character Name", "thumb": "Direct public HTTPS photo URL"}])
         - director (Name of director)
         - screenwriters (Name of writers)
         - tagline (Short catchy phrase in ${formData.language})
         - description (Detailed plot summary in ${formData.language})
+        - posterUrl (A direct public HTTPS URL to a high-quality movie poster image, preferably from a CDN like tmdb.org or fanart.tv)
+        - fanartUrl (A direct public HTTPS URL to a high-quality movie landscape/backdrop image, preferably from a CDN like tmdb.org or fanart.tv)
       `;
 
       const ai = getGenAI();
@@ -389,11 +361,24 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
               name: { type: Type.STRING },
               releaseDate: { type: Type.STRING },
               genre: { type: Type.STRING },
-              actors: { type: Type.STRING },
+              actors: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    role: { type: Type.STRING },
+                    thumb: { type: Type.STRING }
+                  },
+                  required: ["name"]
+                }
+              },
               director: { type: Type.STRING },
               screenwriters: { type: Type.STRING },
               tagline: { type: Type.STRING },
-              description: { type: Type.STRING }
+              description: { type: Type.STRING },
+              posterUrl: { type: Type.STRING },
+              fanartUrl: { type: Type.STRING }
             },
             required: ["name", "releaseDate", "genre", "description"]
           }
@@ -403,17 +388,36 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
       const responseText = result.text;
       if (responseText) {
         const data = JSON.parse(responseText);
+        
+        let formattedActors: Actor[] = [];
+        if (Array.isArray(data.actors)) {
+          formattedActors = data.actors.map((act: any) => ({
+            name: act.name || '',
+            role: act.role || '',
+            thumb: act.thumb || ''
+          }));
+        } else if (typeof data.actors === 'string') {
+          formattedActors = data.actors.split(',').map((a: string) => ({ name: a.trim() }));
+        }
+
         setFormData(prev => ({
           ...prev,
           name: data.name || prev.name,
           releaseDate: data.releaseDate || prev.releaseDate,
           genre: data.genre || prev.genre,
-          actors: data.actors || prev.actors,
+          actors: formattedActors,
           director: data.director || prev.director,
           screenwriters: data.screenwriters || prev.screenwriters,
           tagline: data.tagline || prev.tagline,
           description: data.description || prev.description,
         }));
+
+        if (data.posterUrl) {
+          setPosterUrl(data.posterUrl);
+        }
+        if (data.fanartUrl) {
+          setFanartUrl(data.fanartUrl);
+        }
       }
     } catch (error: any) {
       console.error("Error searching metadata:", error);
@@ -471,10 +475,10 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
     setLoading(true);
     setSaveStatus(null);
     try {
-      await saveNfoAndPoster(selectedVideo, formData, posterUrl);
+      await saveNfoAndPoster(selectedVideo, formData, posterUrl, fanartUrl);
       setSaveStatus({ 
         type: 'success', 
-        message: "Metadati (.nfo) e Locandine (.jpg) salvati con successo! I file sono ora pronti per Plex/Kodi." 
+        message: "Metadati (.nfo) e locandine/sfondi salvati con successo! I file sono pronti per Plex/Kodi." 
       });
     } catch (error) {
       console.error("Errore salvataggio:", error);
@@ -487,11 +491,19 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
     }
   };
 
-  const saveNfoAndPoster = async (video: any, data: any, pUrl: string | null) => {
+  const saveNfoAndPoster = async (video: any, data: any, pUrl: string | null, fUrl?: string | null) => {
     const baseName = video.name.substring(0, video.name.lastIndexOf('.'));
     const targetDirHandle = video.parentHandle;
     
-    // Generate NFO content
+    // Generate Actor XML blocks with enriched cast metadata
+    const actorXml = (data.actors || []).map((actor: Actor) => {
+      return `  <actor>
+    <name>${actor.name || ''}</name>
+    <role>${actor.role || ''}</role>
+    <thumb>${actor.thumb || ''}</thumb>
+  </actor>`;
+    }).join('\n');
+
     const nfoContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <movie>
   <title>${data.name}</title>
@@ -505,10 +517,8 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
   <genre>${data.genre}</genre>
   <director>${data.director}</director>
   <credits>${data.screenwriters}</credits>
-  <mpaa>${data.contentRating}</mpaa>
-  <actor>
-    ${data.actors.split(',').map((actor: string) => `<name>${actor.trim()}</name>`).join('\n    ')}
-  </actor>
+  <mpaa>${data.contentRating || 'No Rating'}</mpaa>
+${actorXml}
 </movie>`;
 
     // Save NFO directly
@@ -540,6 +550,30 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         console.error("Errore fetch poster:", e);
       }
     }
+
+    // Save Fanart directly if exists
+    if (fUrl) {
+      try {
+        const response = await fetch(fUrl);
+        const blob = await response.blob();
+        
+        // Save with multiple names for maximum compatibility
+        const fanartNames = [`${baseName}-fanart.jpg`, `fanart.jpg`, `backdrop.jpg`];
+        
+        for (const fName of fanartNames) {
+          try {
+            const fanartHandle = await targetDirHandle.getFileHandle(fName, { create: true });
+            const fWritable = await fanartHandle.createWritable();
+            await fWritable.write(blob);
+            await fWritable.close();
+          } catch (e) {
+            console.error(`Errore salvataggio fanart ${fName}:`, e);
+          }
+        }
+      } catch (e) {
+        console.error("Errore fetch fanart:", e);
+      }
+    }
   };
 
   const handleBulkGenerate = async () => {
@@ -548,7 +582,18 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
       return;
     }
 
-    const confirmBulk = window.confirm(`Stai per generare i metadati (.nfo) per tutti i ${videoFiles.length} film nella lista. L'operazione userà l'IA per ogni file. Continuare?`);
+    const modeLabels = {
+      all: "Completa (NFO + Poster + Fanart)",
+      nfo: "Solo Metadati (.nfo)",
+      images: "Solo Immagini (Poster + Fanart)"
+    };
+
+    const confirmBulk = window.confirm(
+      `Stai per avviare l'elaborazione BATCH in modalità "${modeLabels[bulkMode]}" per tutti i ${videoFiles.length} file.\n\n` +
+      `- Sovrascrivi file .nfo esistenti: ${overwriteNfo ? 'SI' : 'NO'}\n` +
+      `- Sovrascrivi immagini esistenti: ${overwriteImages ? 'SI' : 'NO'}\n\n` +
+      `Si desidera continuare?`
+    );
     if (!confirmBulk) return;
 
     setBulkLoading(true);
@@ -562,13 +607,32 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         try {
           const baseName = video.name.substring(0, video.name.lastIndexOf('.'));
           
-          // 1. Check if NFO already exists
-          try {
-            await video.parentHandle.getFileHandle(`${baseName}.nfo`);
-            continue; // Skip if exists
-          } catch { /* Doesn't exist, proceed */ }
+          let needsNfo = bulkMode === 'all' || bulkMode === 'nfo';
+          if (needsNfo && !overwriteNfo) {
+            try {
+              await video.parentHandle.getFileHandle(`${baseName}.nfo`);
+              needsNfo = false; // Skip NFO creation since it already exists
+            } catch {
+              // file doesn't exist, keep true
+            }
+          }
 
-          // 2. Fetch metadata with AI
+          let needsImages = bulkMode === 'all' || bulkMode === 'images';
+          if (needsImages && !overwriteImages) {
+            try {
+              await video.parentHandle.getFileHandle(`${baseName}-poster.jpg`);
+              await video.parentHandle.getFileHandle(`${baseName}-fanart.jpg`);
+              needsImages = false; // Both exist, skip images
+            } catch {
+              // At least one doesn't exist, keep true
+            }
+          }
+
+          // If we don't need either, just skip this movie to save API calls
+          if (!needsNfo && !needsImages) {
+            continue;
+          }
+
           const prompt = `
             Act as an expert movie database API. I will give you a movie or TV show title.
             Extract and provide the following metadata in JSON format. 
@@ -579,41 +643,95 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
             
             Respond ONLY with a valid JSON object with these keys:
             - name (Cleaned original title)
-            - releaseDate (YYYY-MM-DD)
+            - releaseDate (YYYY-MM-DD or YYYY)
             - genre (Comma separated)
-            - actors (Comma separated list)
+            - actors (An array of objects: [{"name": "Actor Name", "role": "Character Name", "thumb": "Direct public HTTPS photo URL"}])
             - director (Name)
             - screenwriters (Name)
-            - tagline (Short phrase)
+            - tagline (Short catchphrase)
             - description (Detailed plot summary)
-            - posterUrl (A direct public URL to a high-quality movie poster image, preferably from a CDN like tmdb.org or similar)
+            - posterUrl (A direct public HTTPS URL to a high-quality movie poster image, preferably from a CDN like tmdb.org or fanart.tv)
+            - fanartUrl (A direct public HTTPS URL to a high-quality movie landscape/backdrop image, preferably from a CDN like tmdb.org or fanart.tv)
           `;
 
           const ai = getGenAI();
           const result = await ai.models.generateContent({
             model: 'gemini-3-flash-preview',
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            config: { responseMimeType: "application/json" }
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  releaseDate: { type: Type.STRING },
+                  genre: { type: Type.STRING },
+                  actors: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        name: { type: Type.STRING },
+                        role: { type: Type.STRING },
+                        thumb: { type: Type.STRING }
+                      },
+                      required: ["name"]
+                    }
+                  },
+                  director: { type: Type.STRING },
+                  screenwriters: { type: Type.STRING },
+                  tagline: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  posterUrl: { type: Type.STRING },
+                  fanartUrl: { type: Type.STRING }
+                },
+                required: ["name", "releaseDate", "genre", "description"]
+              }
+            }
           });
 
           const responseText = result.text;
           if (responseText) {
             const data = JSON.parse(responseText);
-            // 3. Save NFO (No poster in bulk unless specified)
-            await saveNfoAndPoster(video, {
-              ...data,
-              contentRating: 'No Rating',
-              screenwriters: data.screenwriters || ''
-            }, null);
+            
+            let formattedActors: Actor[] = [];
+            if (Array.isArray(data.actors)) {
+              formattedActors = data.actors.map((act: any) => ({
+                name: act.name || '',
+                role: act.role || '',
+                thumb: act.thumb || ''
+              }));
+            } else if (typeof data.actors === 'string') {
+              formattedActors = data.actors.split(',').map((a: string) => ({ name: a.trim() }));
+            }
+
+            const finalMetadata = {
+              name: data.name || baseName,
+              releaseDate: data.releaseDate || '',
+              genre: data.genre || '',
+              actors: formattedActors,
+              director: data.director || '',
+              screenwriters: data.screenwriters || '',
+              tagline: data.tagline || '',
+              description: data.description || '',
+              contentRating: 'No Rating'
+            };
+
+            await saveNfoAndPoster(
+              video, 
+              finalMetadata, 
+              needsImages ? (data.posterUrl || null) : null,
+              needsImages ? (data.fanartUrl || null) : null
+            );
           }
-          
-          // Small delay to avoid rate limits
-          await new Promise(resolve => setTimeout(resolve, 500));
+
+          // Small delay to avoid API rate bounds
+          await new Promise(resolve => setTimeout(resolve, 800));
         } catch (err) {
           console.error(`Errore bulk per ${video.name}:`, err);
         }
       }
-      alert("Generazione Bulk completata!");
+      alert("Generazione Blocco / Batch completata!");
     } catch (error) {
       console.error("Errore generale Bulk:", error);
       alert("Si è verificato un errore durante la generazione bulk.");
@@ -655,7 +773,12 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
           <div className="w-10 h-10 flex items-center justify-center">
             <Logo className="w-full h-full drop-shadow-[0_0_12px_rgba(255,0,128,0.25)]" />
           </div>
-          <h1 className="text-lg font-bold text-white">Edit Media Metadata</h1>
+          <div className="flex flex-col">
+            <h1 className="text-lg font-bold text-white leading-none">Edit Media Metadata</h1>
+            <p className="text-[9px] font-medium text-neutral-500 uppercase tracking-widest leading-none mt-1">
+              Progettato e sviluppato da Fiore Luongo
+            </p>
+          </div>
           <input
             type="file"
             // @ts-ignore
@@ -677,29 +800,76 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         
         {/* Left Column - Images & Quick Info */}
         <div className="lg:col-span-3 flex flex-col gap-3 min-h-0">
-          {/* Poster Area */}
+          
+          {/* Segments switch */}
+          <div className="flex-none flex bg-neutral-900 p-1 rounded-lg border border-neutral-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('poster')}
+              className={`flex-1 py-1 text-xs font-bold rounded-md transition-all ${
+                activeTab === 'poster' 
+                  ? 'bg-purple-600 text-white shadow-md' 
+                  : 'text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              Locandina (Poster)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('fanart')}
+              className={`flex-1 py-1 text-xs font-bold rounded-md transition-all ${
+                activeTab === 'fanart' 
+                  ? 'bg-purple-600 text-white shadow-md' 
+                  : 'text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              Sfondo (Fanart)
+            </button>
+          </div>
+
+          {/* Active Image Box */}
           <div className="flex-1 min-h-0 relative bg-neutral-900 rounded-xl border border-neutral-800 overflow-hidden group flex items-center justify-center">
-            {posterUrl ? (
-              <img src={posterUrl} alt="Poster" className="w-full h-full object-cover" />
+            {activeTab === 'poster' ? (
+              posterUrl ? (
+                <img src={posterUrl} alt="Locandina" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                <div className="flex flex-col items-center text-neutral-600">
+                  <ImageIcon className="w-16 h-16 mb-2 opacity-50" />
+                  <span className="text-sm font-medium">Nessuna Locandina</span>
+                </div>
+              )
             ) : (
-              <div className="flex flex-col items-center text-neutral-600">
-                <ImageIcon className="w-16 h-16 mb-2 opacity-50" />
-                <span className="text-sm font-medium">Nessuna Locandina</span>
-              </div>
+              fanartUrl ? (
+                <img src={fanartUrl} alt="Sfondo Fanart" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                <div className="flex flex-col items-center text-neutral-600">
+                  <ImageIcon className="w-16 h-16 mb-2 opacity-50" />
+                  <span className="text-sm font-medium">Nessuno Sfondo</span>
+                </div>
+              )
             )}
             
             <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-4">
               <button 
-                onClick={() => posterInputRef.current?.click()}
+                type="button"
+                onClick={() => activeTab === 'poster' ? posterInputRef.current?.click() : fanartInputRef.current?.click()}
                 className="bg-purple-600 hover:bg-purple-500 text-white p-3 rounded-full shadow-lg transform translate-y-4 group-hover:translate-y-0 transition-all"
-                title="Carica locandina dal PC"
+                title={activeTab === 'poster' ? "Carica locandina dal PC" : "Carica sfondo dal PC"}
               >
                 <Upload className="w-5 h-5" />
               </button>
               <button 
-                onClick={searchPosterOnWeb}
+                type="button"
+                onClick={() => {
+                  if (!formData.name) {
+                    alert("Inserisci prima il nome del film!");
+                    return;
+                  }
+                  const query = encodeURIComponent(`${formData.name} ${formData.releaseDate ? formData.releaseDate.substring(0,4) : ''} movie ${activeTab === 'poster' ? 'poster high resolution' : 'fanart wallpaper backdrop'}`);
+                  window.open(`https://www.google.com/search?tbm=isch&q=${query}`, '_blank');
+                }}
                 className="bg-blue-600 hover:bg-blue-500 text-white p-3 rounded-full shadow-lg transform translate-y-4 group-hover:translate-y-0 transition-all delay-75"
-                title="Cerca locandina sul Web"
+                title={activeTab === 'poster' ? "Cerca locandina sul Web" : "Cerca sfondo sul Web"}
               >
                 <Search className="w-5 h-5" />
               </button>
@@ -708,6 +878,19 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
               type="file" 
               ref={posterInputRef} 
               onChange={handlePosterSelect} 
+              accept="image/*" 
+              className="hidden" 
+            />
+            <input 
+              type="file" 
+              ref={fanartInputRef} 
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  const file = e.target.files[0];
+                  const url = URL.createObjectURL(file);
+                  setFanartUrl(url);
+                }
+              }} 
               accept="image/*" 
               className="hidden" 
             />
@@ -760,7 +943,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         </div>
 
         {/* Right Column - Detailed Metadata */}
-        <div className="lg:col-span-9 flex flex-col gap-3 min-h-0">
+        <div className="lg:col-span-9 flex flex-col gap-3 min-h-0 font-sans">
           
           {/* File Selection & Search */}
           <div className="flex-none bg-neutral-900/50 p-3 rounded-xl border border-neutral-800/50 space-y-2">
@@ -784,6 +967,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
 
                 {isSecurityError && (
                   <button 
+                    type="button"
                     onClick={() => window.open(window.location.href, '_blank')}
                     className="w-full py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg font-bold text-xs transition-all shadow-lg shadow-purple-500/20"
                   >
@@ -803,6 +987,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
                   className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs text-neutral-500" 
                 />
                 <button 
+                  type="button"
                   onClick={handleFolderSelect}
                   className="p-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-md transition-colors flex items-center gap-2"
                 >
@@ -812,49 +997,85 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
               </div>
             </div>
 
+            {/* Batch Control Center (Unified & Fully Configurable) */}
             {videoFiles.length > 0 && (
-              <div className="flex flex-col gap-2 pl-[5.5rem]">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  <button 
-                    onClick={handleBulkGenerate}
-                    disabled={bulkLoading || bulkPosterLoading || loading}
-                    className="py-2 bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 rounded-lg hover:bg-indigo-600/30 transition-all flex items-center justify-center gap-2 font-bold text-xs"
-                  >
-                    {bulkLoading ? (
-                      <div className="w-3 h-3 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
-                    ) : (
-                      <Sparkles className="w-4 h-4" />
-                    )}
-                    {bulkLoading ? 'Bulk NFO...' : `Genera NFO (${videoFiles.length})`}
-                  </button>
-
-                  <button 
-                    onClick={handleBulkPosters}
-                    disabled={bulkLoading || bulkPosterLoading || loading}
-                    className="py-2 bg-purple-600/20 text-purple-400 border border-purple-500/30 rounded-lg hover:bg-purple-600/30 transition-all flex items-center justify-center gap-2 font-bold text-xs"
-                  >
-                    {bulkPosterLoading ? (
-                      <div className="w-3 h-3 border-2 border-purple-400 border-t-transparent rounded-full animate-spin" />
-                    ) : (
-                      <ImageIcon className="w-4 h-4" />
-                    )}
-                    {bulkPosterLoading ? 'Bulk Posters...' : `Scarica Locandine (${videoFiles.length})`}
-                  </button>
+              <div className="bg-neutral-905 border border-neutral-800 p-3 rounded-xl space-y-3 shadow-md pl-[5.5rem]">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-purple-400 animate-pulse" />
+                    <span className="text-xs font-bold text-neutral-200">Elaborazione in Blocco (Batch)</span>
+                  </div>
+                  <span className="text-[10px] bg-neutral-800 text-neutral-400 px-2 py-0.5 rounded-full font-mono font-bold">
+                    {videoFiles.length} File rilevati
+                  </span>
                 </div>
-                
-                {(bulkLoading || bulkPosterLoading) && (
-                  <div className="space-y-1">
-                    <div className="h-1.5 w-full bg-neutral-800 rounded-full overflow-hidden">
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 border-t border-b border-neutral-800/60 py-2.5">
+                  <div>
+                    <label className="block text-[10px] text-neutral-500 mb-1">Crea/Salva:</label>
+                    <select
+                      value={bulkMode}
+                      onChange={(e: any) => setBulkMode(e.target.value)}
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 text-xs focus:ring-1 focus:ring-purple-500 outline-none text-neutral-200"
+                    >
+                      <option value="all">Completa (NFO + Poster + Fanart)</option>
+                      <option value="nfo">Solo Metadati (.nfo)</option>
+                      <option value="images">Solo Immagini (Poster/Fanart)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col justify-end pb-1 pl-2">
+                    <label className="flex items-center gap-2 text-xs text-neutral-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={overwriteNfo}
+                        onChange={(e) => setOverwriteNfo(e.target.checked)}
+                        className="rounded border-neutral-850 bg-neutral-950 text-purple-600 focus:ring-purple-500"
+                      />
+                      <span>Sovrascrivi .nfo</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-col justify-end pb-1 pl-2">
+                    <label className="flex items-center gap-2 text-xs text-neutral-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={overwriteImages}
+                        onChange={(e) => setOverwriteImages(e.target.checked)}
+                        className="rounded border-neutral-850 bg-neutral-950 text-purple-600 focus:ring-purple-500"
+                      />
+                      <span>Sovrascrivi Img</span>
+                    </label>
+                  </div>
+                </div>
+
+                <button 
+                  type="button"
+                  onClick={handleBulkGenerate}
+                  disabled={bulkLoading || loading}
+                  className="w-full py-2 bg-gradient-to-r from-purple-700 to-indigo-700 hover:from-purple-600 hover:to-indigo-600 disabled:from-neutral-800 disabled:to-neutral-800 disabled:text-neutral-500 text-white rounded-lg transition-all flex items-center justify-center gap-2 font-bold text-xs shadow-lg shadow-purple-900/20"
+                >
+                  {bulkLoading ? (
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  {bulkLoading ? 'Scrittura in Blocco in Corso...' : `Esegui Batch su ${videoFiles.length} file`}
+                </button>
+
+                {bulkLoading && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="h-1.5 w-full bg-neutral-950 rounded-full overflow-hidden">
                       <motion.div 
-                        className={`h-full ${bulkLoading ? 'bg-indigo-500' : 'bg-purple-500'}`}
+                        className="h-full bg-gradient-to-r from-purple-500 to-indigo-500"
                         initial={{ width: 0 }}
                         animate={{ width: `${(bulkProgress.current / bulkProgress.total) * 100}%` }}
                       />
                     </div>
-                    <p className="text-[10px] text-neutral-500 flex justify-between">
-                      <span>{bulkLoading ? 'NFO' : 'Poster'}: {bulkProgress.lastFile}</span>
-                      <span>{bulkProgress.current} / {bulkProgress.total}</span>
-                    </p>
+                    <div className="flex justify-between text-[10px] text-neutral-400">
+                      <span className="truncate max-w-[70%]">File: {bulkProgress.lastFile}</span>
+                      <span className="font-mono font-bold whitespace-nowrap">{bulkProgress.current} / {bulkProgress.total}</span>
+                    </div>
                   </div>
                 )}
               </div>
@@ -864,7 +1085,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
               <div className="flex items-center gap-3">
                 <label className="w-20 text-xs text-right text-neutral-400">Video:</label>
                 <select 
-                  className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none text-white"
+                  className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none text-white font-medium"
                   value={selectedVideo?.path || ''}
                   onChange={(e) => {
                     const video = videoFiles.find(v => v.path === e.target.value);
@@ -893,7 +1114,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
                 name="name" 
                 value={formData.name} 
                 onChange={handleInputChange} 
-                className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none text-white" 
+                className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none text-white font-bold" 
               />
               <label className="text-xs text-neutral-400">Lang:</label>
               <select name="language" value={formData.language} onChange={handleInputChange} className="w-24 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none">
@@ -904,9 +1125,10 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
 
             <div className="flex items-center gap-3 pl-[5.5rem]">
               <button 
+                type="button"
                 onClick={handleSearch}
                 disabled={loading || !formData.name}
-                className="flex items-center gap-2 px-4 py-1.5 bg-purple-600/20 text-purple-400 border border-purple-500/30 rounded-full hover:bg-purple-600/30 transition-colors disabled:opacity-50 text-xs font-medium"
+                className="flex items-center gap-2 px-4 py-1.5 bg-purple-600/20 text-purple-400 border border-purple-500/30 rounded-full hover:bg-purple-600/30 transition-colors disabled:opacity-50 text-xs font-bold"
               >
                 {loading ? <div className="w-3 h-3 border-2 border-purple-400 border-t-transparent rounded-full animate-spin" /> : <Search className="w-3 h-3" />}
                 {loading ? 'Ricerca in corso...' : 'Cerca Metadati con IA'}
@@ -915,7 +1137,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
           </div>
 
           {/* Detailed Fields */}
-          <div className="flex-1 min-h-0 bg-neutral-900/50 p-3 rounded-xl border border-neutral-800/50 flex flex-col gap-2 overflow-y-auto">
+          <div className="flex-1 min-h-0 bg-neutral-900/50 p-3 rounded-xl border border-neutral-800/50 flex flex-col gap-2.5 overflow-y-auto">
             {formData.type === 'TV Shows' && (
               <div className="flex items-center gap-3">
                 <label className="w-20 text-xs text-right text-neutral-400">Episode:</label>
@@ -923,9 +1145,93 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
               </div>
             )}
             
-            <div className="flex items-start gap-3">
-              <label className="w-20 text-xs text-right text-neutral-400 pt-1">Actors:</label>
-              <textarea name="actors" value={formData.actors} onChange={handleInputChange} rows={2} className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none resize-none" />
+            {/* Cast Tracciato (Enriched Actor section) */}
+            <div className="flex flex-col gap-2 bg-neutral-955 p-3 rounded-xl border border-neutral-800">
+              <div className="flex items-center justify-between border-b border-neutral-800/80 pb-2">
+                <span className="text-xs font-bold text-neutral-300">Tracciamento Cast (Attori, Ruoli, Miniatura)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newActor: Actor = { name: 'Nuovo Attore', role: 'Ruolo', thumb: '' };
+                    setFormData(prev => ({
+                      ...prev,
+                      actors: [...(prev.actors || []), newActor]
+                    }));
+                  }}
+                  className="px-2.5 py-1 bg-purple-600/20 text-purple-400 hover:bg-purple-600/30 border border-purple-500/30 rounded-md text-[10px] font-bold transition-all flex items-center gap-1.5 animate-pulse"
+                >
+                  + Aggiungi Attore
+                </button>
+              </div>
+
+              {(!formData.actors || formData.actors.length === 0) ? (
+                <p className="text-neutral-500 text-[10px] italic py-2">Nessun attore inserito. Cerca con IA o clicca su "+ Aggiungi Attore".</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[160px] overflow-y-auto pr-1">
+                  {formData.actors.map((actor, idx) => (
+                    <div key={idx} className="flex items-start gap-2 p-1.5 bg-neutral-950 rounded-lg border border-neutral-800/80 group relative">
+                      {/* Actor Avatar */}
+                      <div className="w-8 h-8 rounded-full bg-neutral-900 border border-neutral-800 shrink-0 overflow-hidden flex items-center justify-center">
+                        {actor.thumb ? (
+                          <img src={actor.thumb} alt={actor.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                        ) : (
+                          <span className="text-[10px] text-neutral-600 font-bold">A</span>
+                        )}
+                      </div>
+
+                      {/* Info Inputs */}
+                      <div className="flex-1 space-y-0.5 min-w-0">
+                        <input
+                          type="text"
+                          value={actor.name}
+                          onChange={(e) => {
+                            const updated = [...formData.actors];
+                            updated[idx] = { ...updated[idx], name: e.target.value };
+                            setFormData(prev => ({ ...prev, actors: updated }));
+                          }}
+                          placeholder="Nome Attore"
+                          className="w-full bg-transparent border-b border-transparent focus:border-purple-500 outline-none text-[10px] font-bold text-white py-0 leading-none"
+                        />
+                        <input
+                          type="text"
+                          value={actor.role || ''}
+                          onChange={(e) => {
+                            const updated = [...formData.actors];
+                            updated[idx] = { ...updated[idx], role: e.target.value };
+                            setFormData(prev => ({ ...prev, actors: updated }));
+                          }}
+                          placeholder="Ruolo"
+                          className="w-full bg-transparent border-b border-transparent focus:border-purple-500 outline-none text-[9px] text-neutral-400 py-0 leading-none"
+                        />
+                        <input
+                          type="text"
+                          value={actor.thumb || ''}
+                          onChange={(e) => {
+                            const updated = [...formData.actors];
+                            updated[idx] = { ...updated[idx], thumb: e.target.value };
+                            setFormData(prev => ({ ...prev, actors: updated }));
+                          }}
+                          placeholder="Miniatura (HTTPS URL)"
+                          className="w-full bg-transparent border-b border-transparent focus:border-purple-500 outline-none text-[8px] text-neutral-500 py-0 truncate font-mono leading-none"
+                        />
+                      </div>
+
+                      {/* Remove Button */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = [...formData.actors];
+                          updated.splice(idx, 1);
+                          setFormData(prev => ({ ...prev, actors: updated }));
+                        }}
+                        className="p-1 hover:bg-red-500/10 hover:text-red-400 rounded transition-colors text-neutral-600 opacity-0 group-hover:opacity-100 absolute top-0.5 right-0.5"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-3">
@@ -940,12 +1246,12 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
 
             <div className="flex items-center gap-3">
               <label className="w-20 text-xs text-right text-neutral-400">Tagline:</label>
-              <input type="text" name="tagline" value={formData.tagline} onChange={handleInputChange} className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none" />
+              <input type="text" name="tagline" value={formData.tagline} onChange={handleInputChange} className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none font-medium text-neutral-200" />
             </div>
 
             <div className="flex items-start gap-3">
               <label className="w-20 text-xs text-right text-neutral-400 pt-1">Desc:</label>
-              <textarea name="description" value={formData.description} onChange={handleInputChange} rows={3} className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none resize-none leading-relaxed" />
+              <textarea name="description" value={formData.description} onChange={handleInputChange} rows={3} className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none resize-none leading-relaxed text-neutral-300" />
             </div>
             
             <div className="flex items-start gap-3">
@@ -953,7 +1259,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
               <textarea name="comments" value={formData.comments} onChange={handleInputChange} rows={1} className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none resize-none" />
             </div>
 
-            <div className="mt-4 p-4 bg-neutral-900 border border-neutral-700 rounded-xl shadow-inner">
+            <div className="mt-2 p-4 bg-neutral-900 border border-neutral-700 rounded-xl shadow-inner">
               <h4 className="text-sm font-black text-white uppercase tracking-widest mb-3 flex items-center gap-2">
                 <ShieldAlert className="w-5 h-5 text-purple-400" /> OPZIONI AVANZATE
               </h4>

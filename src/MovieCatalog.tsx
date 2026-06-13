@@ -255,9 +255,14 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
           <div className="w-12 h-12 flex items-center justify-center">
             <Logo className="w-full h-full drop-shadow-[0_0_12px_rgba(255,0,128,0.25)]" />
           </div>
-          <h1 className="text-xl font-bold bg-gradient-to-r from-white to-neutral-400 bg-clip-text text-transparent">
-            Movie Catalog
-          </h1>
+          <div className="flex flex-col">
+            <h1 className="text-xl font-bold bg-gradient-to-r from-white to-neutral-400 bg-clip-text text-transparent">
+              Movie Catalog
+            </h1>
+            <p className="text-[10px] font-medium text-neutral-500 uppercase tracking-widest leading-none mt-0.5">
+              Progettato e sviluppato da Fiore Luongo
+            </p>
+          </div>
         </div>
         
         <div className="flex items-center gap-4">

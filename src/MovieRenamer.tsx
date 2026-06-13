@@ -720,9 +720,14 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
         
         {/* Header */}
         <header className="text-center space-y-4">
-          <h2 className="text-4xl md:text-5xl font-bold tracking-tight">
-            AI Movie <span className="text-blue-500">Renamer</span>
-          </h2>
+          <div className="space-y-2">
+            <h2 className="text-4xl md:text-5xl font-bold tracking-tight">
+              AI Movie <span className="text-blue-500">Renamer</span>
+            </h2>
+            <p className="text-sm font-medium text-neutral-500 uppercase tracking-widest">
+              Progettato e sviluppato da Fiore Luongo
+            </p>
+          </div>
           <p className="text-neutral-400 text-lg max-w-2xl mx-auto">
             Seleziona la tua cartella dei film. L'Intelligenza Artificiale analizzerà i nomi dei file disordinati e genererà uno script sicuro per rinominarli con Titolo e Anno corretti.
           </p>

@@ -70,7 +70,7 @@ export default function App() {
                 className="mt-3 px-4 py-1.5 rounded-full bg-neutral-900/80 border border-neutral-800 text-sm font-medium text-neutral-300 shadow-lg flex items-center gap-2"
               >
                 <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-                Ideato da <span className="text-white font-semibold">Fiore Luongo</span>
+                Progettato e sviluppato da <span className="text-white font-semibold">Fiore Luongo</span>
               </motion.div>
             </div>
           </div>
