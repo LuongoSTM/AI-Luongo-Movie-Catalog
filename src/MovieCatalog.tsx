@@ -9,6 +9,12 @@ declare global {
   }
 }
 
+interface Actor {
+  name: string;
+  role?: string;
+  thumb?: string;
+}
+
 interface Movie {
   id: string;
   title: string;
@@ -18,6 +24,11 @@ interface Movie {
   genre?: string;
   director?: string;
   posterUrl?: string;
+  fanartUrl?: string;
+  actors?: Actor[];
+  tagline?: string;
+  contentRating?: string;
+  screenwriters?: string;
   videoFileHandle: any;
   videoFileName: string;
   lastModified: number;
@@ -41,6 +52,9 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
   const [isIframe, setIsIframe] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
+  const [selectedGenre, setSelectedGenre] = useState<string>('All');
+  const [sortBy, setSortBy] = useState<'title' | 'year' | 'date_added'>('title');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -56,13 +70,29 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
       return node ? node.textContent || '' : '';
     };
 
+    const actors: Actor[] = [];
+    const actorNodes = xmlDoc.getElementsByTagName('actor');
+    for (let i = 0; i < actorNodes.length; i++) {
+      const node = actorNodes[i];
+      const name = node.getElementsByTagName('name')[0]?.textContent || '';
+      const role = node.getElementsByTagName('role')[0]?.textContent || '';
+      const thumb = node.getElementsByTagName('thumb')[0]?.textContent || '';
+      if (name) {
+        actors.push({ name, role, thumb });
+      }
+    }
+
     return {
       title: getText('title'),
       originalTitle: getText('originaltitle'),
       year: getText('year') || getText('premiered')?.substring(0, 4),
       plot: getText('plot'),
+      tagline: getText('tagline'),
       genre: getText('genre'),
       director: getText('director'),
+      screenwriters: getText('credits') || getText('screenwriter'),
+      contentRating: getText('mpaa'),
+      actors
     };
   };
 
@@ -131,6 +161,24 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
                 movieData.posterUrl = URL.createObjectURL(file);
               }
             } catch (e) { /* No poster found */ }
+
+            // Try to find Fanart / Backdrop (landscape)
+            try {
+              let fanartHandle;
+              try { fanartHandle = await dirHandle.getFileHandle(`${baseName}-fanart.jpg`); }
+              catch {
+                try { fanartHandle = await dirHandle.getFileHandle(`fanart.jpg`); }
+                catch {
+                  try { fanartHandle = await dirHandle.getFileHandle(`backdrop.jpg`); }
+                  catch { fanartHandle = await dirHandle.getFileHandle(`${baseName}-backdrop.jpg`); }
+                }
+              }
+              
+              if (fanartHandle) {
+                const file = await fanartHandle.getFile();
+                movieData.fanartUrl = URL.createObjectURL(file);
+              }
+            } catch (e) { /* No fanart found */ }
 
             foundMovies.push(movieData as Movie);
           }
@@ -232,14 +280,41 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
     }
   };
 
-  const filteredMovies = (movies || []).filter(m => {
-    if (!m || !m.title) return false;
-    const search = (searchQuery || "").toLowerCase();
-    const titleMatch = m.title.toLowerCase().includes(search);
-    const genreMatch = m.genre ? m.genre.toLowerCase().includes(search) : false;
-    const directorMatch = m.director ? m.director.toLowerCase().includes(search) : false;
-    return titleMatch || genreMatch || directorMatch;
-  });
+  // Dynamically get unique genres list
+  const genres = ['All', ...Array.from(new Set(
+    (movies || [])
+      .map(m => m.genre || '')
+      .flatMap(g => g.split(',').map(s => s.trim()))
+      .filter(s => s.length > 0)
+  ))].sort();
+
+  const filteredMovies = (movies || [])
+    .filter(m => {
+      if (!m || !m.title) return false;
+      const search = (searchQuery || "").toLowerCase();
+      const titleMatch = m.title.toLowerCase().includes(search);
+      const genreSearchMatch = m.genre ? m.genre.toLowerCase().includes(search) : false;
+      const directorMatch = m.director ? m.director.toLowerCase().includes(search) : false;
+      const matchesSearch = titleMatch || genreSearchMatch || directorMatch;
+
+      const matchesGenre = selectedGenre === 'All' || 
+        (m.genre && m.genre.split(',').map(s => s.trim().toLowerCase()).includes(selectedGenre.toLowerCase()));
+
+      return matchesSearch && matchesGenre;
+    })
+    .sort((a, b) => {
+      let comparison = 0;
+      if (sortBy === 'title') {
+        comparison = a.title.localeCompare(b.title);
+      } else if (sortBy === 'year') {
+        const yearA = parseInt(a.year || '0') || 0;
+        const yearB = parseInt(b.year || '0') || 0;
+        comparison = yearA - yearB;
+      } else if (sortBy === 'date_added') {
+        comparison = a.lastModified - b.lastModified;
+      }
+      return sortOrder === 'asc' ? comparison : -comparison;
+    });
 
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-50 font-sans flex flex-col">
@@ -335,11 +410,56 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
           </div>
         ) : (
           <div className="space-y-12">
-            {/* Recently Added Section */}
-            {(recentMovies || []).length > 0 && !searchQuery && (
+            {/* Genre Filters & Sorting Control Center */}
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center justify-between bg-neutral-900/30 p-4 rounded-2xl border border-neutral-800/60 backdrop-blur-md">
+              <div className="flex items-center gap-2 overflow-x-auto pb-2 lg:pb-0 scrollbar-none shrink-0 max-w-full lg:max-w-[65%]">
+                <span className="text-xs font-black text-neutral-500 uppercase tracking-widest shrink-0 mr-1">Generi:</span>
+                {genres.map((genre) => (
+                  <button
+                    type="button"
+                    key={genre}
+                    onClick={() => setSelectedGenre(genre)}
+                    className={`px-3.5 py-1.5 text-xs font-bold rounded-full border transition-all shrink-0 ${
+                      selectedGenre === genre
+                        ? 'bg-purple-600 text-white border-purple-500 shadow-lg shadow-purple-900/30'
+                        : 'bg-neutral-900/80 hover:bg-neutral-800 text-neutral-400 hover:text-white border-neutral-805'
+                    }`}
+                  >
+                    {genre === 'All' ? 'Tutti i generi' : genre}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-black text-neutral-500 uppercase tracking-widest">Ordina:</span>
+                  <select
+                    value={sortBy}
+                    onChange={(e: any) => setSortBy(e.target.value)}
+                    className="bg-neutral-900/80 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-neutral-200 outline-none focus:border-purple-500"
+                  >
+                    <option value="title">Titolo (A-Z)</option>
+                    <option value="year">Anno di uscita</option>
+                    <option value="date_added">Aggiunto di recente</option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}
+                  className="p-1 px-3 bg-neutral-900/85 hover:bg-neutral-850 border border-neutral-800 text-neutral-300 hover:text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all"
+                  title="Inverti ordine"
+                >
+                  <span className="font-bold">{sortOrder === 'asc' ? 'Crescente ↑' : 'Decrescente ↓'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Recently Added Section - Only shown when no filters are active */}
+            {(recentMovies || []).length > 0 && !searchQuery && selectedGenre === 'All' && (
               <section>
                 <div className="flex items-center gap-3 mb-6">
-                  <div className="p-2 bg-purple-600/20 rounded-lg">
+                  <div className="p-2 bg-purple-600/20 rounded-lg animate-pulse">
                     <Clock className="w-5 h-5 text-purple-400" />
                   </div>
                   <h2 className="text-xl font-bold text-white">Aggiunti di Recente</h2>
@@ -354,9 +474,9 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
                         onClick={() => setSelectedMovie(movie)}
                         className="group cursor-pointer bg-neutral-900/40 border border-neutral-800/50 rounded-2xl p-3 hover:bg-neutral-800/40 transition-all flex gap-4"
                       >
-                        <div className="relative w-24 aspect-[2/3] rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800 shadow-lg flex-shrink-0">
+                        <div className="relative w-24 aspect-[2/3] rounded-xl overflow-hidden bg-neutral-900 border border-neutral-850 shadow-lg flex-shrink-0">
                           {movie.posterUrl ? (
-                            <img src={movie.posterUrl} alt={movie.title || 'Movie'} className="w-full h-full object-cover" />
+                            <img src={movie.posterUrl} alt={movie.title || 'Movie'} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-neutral-700">
                               <Film className="w-8 h-8" />
@@ -385,7 +505,7 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
                 </div>
               </section>
             )}
-
+ 
             {/* All Movies Grid */}
             <section>
               <div className="flex items-center gap-3 mb-6">
@@ -393,64 +513,72 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
                   <Library className="w-5 h-5 text-blue-400" />
                 </div>
                 <h2 className="text-xl font-bold text-white">
-                  {searchQuery ? `Risultati per "${searchQuery}"` : 'Tutti i Film'}
+                  {searchQuery ? `Risultati per "${searchQuery}"` : selectedGenre !== 'All' ? `Cinema Genere: ${selectedGenre}` : 'Tutti i Film'}
                 </h2>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
-                {(filteredMovies || []).map((movie) => {
-                  if (!movie) return null;
-                  return (
-                    <motion.div 
-                      key={movie.id || `movie-${Math.random()}`}
-                      layoutId={`movie-${movie.id}`}
-                      onClick={() => setSelectedMovie(movie)}
-                      className="group cursor-pointer bg-neutral-900/30 border border-neutral-800/40 rounded-2xl p-3 hover:bg-neutral-800/40 transition-all flex flex-col gap-3"
-                    >
-                      <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800 shadow-lg">
-                        {movie.posterUrl ? (
-                          <img src={movie.posterUrl} alt={movie.title || 'Movie'} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-neutral-700">
-                            <Film className="w-10 h-10" />
+
+              {filteredMovies.length === 0 ? (
+                <div className="p-12 text-center bg-neutral-900/10 border border-neutral-800/50 rounded-2xl">
+                  <Film className="w-12 h-12 text-neutral-600 mx-auto mb-3 opacity-60" />
+                  <p className="text-sm text-neutral-400">Nessun film corrisponde ai filtri impostati.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
+                  {(filteredMovies || []).map((movie) => {
+                    if (!movie) return null;
+                    return (
+                      <motion.div 
+                        key={movie.id || `movie-${Math.random()}`}
+                        layoutId={`movie-${movie.id}`}
+                        onClick={() => setSelectedMovie(movie)}
+                        className="group cursor-pointer bg-neutral-900/30 border border-neutral-800/40 rounded-2xl p-3 hover:bg-neutral-800/40 transition-all flex flex-col gap-3"
+                      >
+                        <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800 shadow-lg">
+                          {movie.posterUrl ? (
+                            <img src={movie.posterUrl} alt={movie.title || 'Movie'} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" referrerPolicy="no-referrer" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-neutral-700">
+                              <Film className="w-10 h-10" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end p-3">
+                            <p className="text-[10px] text-neutral-300 line-clamp-2 leading-tight italic">
+                              {movie.plot || 'Nessuna trama disponibile.'}
+                            </p>
                           </div>
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end p-3">
-                          <p className="text-[10px] text-neutral-300 line-clamp-2 leading-tight italic">
-                            {movie.plot || 'Nessuna trama disponibile.'}
-                          </p>
                         </div>
-                      </div>
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-start gap-2">
-                          <h3 className="font-bold text-sm text-neutral-100 truncate group-hover:text-purple-400 transition-colors flex-1">{movie.title || 'Untitled'}</h3>
-                          <span className="text-[10px] font-bold text-neutral-500 bg-neutral-800 px-1.5 py-0.5 rounded">{movie.year || 'N/A'}</span>
+                        <div className="space-y-2">
+                          <div className="flex justify-between items-start gap-2">
+                            <h3 className="font-bold text-sm text-neutral-100 truncate group-hover:text-purple-400 transition-colors flex-1">{movie.title || 'Untitled'}</h3>
+                            <span className="text-[10px] font-bold text-neutral-500 bg-neutral-800 px-1.5 py-0.5 rounded">{movie.year || 'N/A'}</span>
+                          </div>
+                          
+                          <div className="flex flex-col gap-1">
+                            {movie.genre && (
+                              <div className="flex items-center gap-1.5">
+                                <Film className="w-3 h-3 text-purple-500/70" />
+                                <span className="text-[10px] text-neutral-400 truncate">{movie.genre}</span>
+                              </div>
+                            )}
+                            {movie.director && (
+                              <div className="flex items-center gap-1.5">
+                                <Star className="w-3 h-3 text-yellow-500/70" />
+                                <span className="text-[10px] text-neutral-400 truncate">Dir: {movie.director}</span>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        
-                        <div className="flex flex-col gap-1">
-                          {movie.genre && (
-                            <div className="flex items-center gap-1.5">
-                              <Film className="w-3 h-3 text-purple-500/70" />
-                              <span className="text-[10px] text-neutral-400 truncate">{movie.genre}</span>
-                            </div>
-                          )}
-                          {movie.director && (
-                            <div className="flex items-center gap-1.5">
-                              <Star className="w-3 h-3 text-yellow-500/70" />
-                              <span className="text-[10px] text-neutral-400 truncate">Dir: {movie.director}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </motion.div>
-                  );
-                })}
-              </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         )}
       </div>
-
-      {/* Compact Centered Movie Details Modal */}
+ 
+      {/* Expanded Cinematic Movie Details Modal */}
       <AnimatePresence>
         {selectedMovie && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -459,72 +587,148 @@ export default function MovieCatalog({ onBack }: { onBack: () => void }) {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedMovie(null)}
-              className="absolute inset-0 bg-black/90 backdrop-blur-md"
+              className="absolute inset-0 bg-black/95 backdrop-blur-md"
             />
             <motion.div 
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative w-full max-w-2xl bg-neutral-900 rounded-[2rem] border border-neutral-800 shadow-2xl overflow-hidden flex flex-col md:flex-row"
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="relative w-full max-w-4xl bg-neutral-900 rounded-[2.5rem] border border-neutral-800 shadow-2xl overflow-hidden flex flex-col max-h-[85vh] md:max-h-[90vh]"
             >
-              {/* Compact Poster */}
-              <div className="w-full md:w-2/5 bg-neutral-950 relative flex-shrink-0 aspect-[2/3] md:aspect-auto">
-                {selectedMovie.posterUrl ? (
-                  <img src={selectedMovie.posterUrl} alt={selectedMovie.title} className="w-full h-full object-cover" />
+              {/* Top Backdrop Visual (Landscape) */}
+              <div className="w-full h-48 md:h-64 relative bg-neutral-955 flex-shrink-0 overflow-hidden">
+                {selectedMovie.fanartUrl ? (
+                  <img src={selectedMovie.fanartUrl} alt="Backdrop" className="w-full h-full object-cover opacity-60" referrerPolicy="no-referrer" />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-neutral-800">
-                    <Film className="w-16 h-16" />
-                  </div>
+                  <div className="w-full h-full bg-gradient-to-r from-purple-900/40 via-neutral-950 to-indigo-900/40 opacity-70" />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-neutral-900 via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-neutral-900" />
+                {/* Horizontal & Vertical Gradient Overlays */}
+                <div className="absolute inset-0 bg-gradient-to-t from-neutral-950 via-neutral-900/30 to-transparent" />
+                
+                {/* Close Button Inside Backdrop */}
+                <button 
+                  type="button"
+                  onClick={() => setSelectedMovie(null)}
+                  className="absolute top-6 right-6 p-2 rounded-full bg-black/60 hover:bg-neutral-850 text-neutral-300 hover:text-white transition-all border border-neutral-800/80 shadow-lg z-10"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              {/* Compact Details */}
-              <div className="flex-1 p-6 md:p-8 flex flex-col justify-center">
-                <button 
-                  onClick={() => setSelectedMovie(null)}
-                  className="absolute top-4 right-4 p-2 bg-neutral-800/50 hover:bg-neutral-700 rounded-full text-neutral-400 hover:text-white transition-colors z-10"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+              {/* Scrollable Layout Content */}
+              <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 min-h-0 relative z-10 -mt-20 md:-mt-[7rem]">
+                <div className="flex flex-col md:flex-row gap-6 items-start">
+                  {/* Floating Poster */}
+                  <div className="w-40 md:w-52 shrink-0 aspect-[2/3] rounded-2xl overflow-hidden bg-neutral-950 border border-neutral-700 shadow-2xl relative z-20">
+                    {selectedMovie.posterUrl ? (
+                      <img src={selectedMovie.posterUrl} alt={selectedMovie.title} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-neutral-750 gap-2">
+                        <Film className="w-12 h-12 text-neutral-600" />
+                        <span className="text-[10px] text-neutral-600 font-bold uppercase">Nessuna locandina</span>
+                      </div>
+                    )}
+                  </div>
 
-                <div className="space-y-4">
-                  <div>
-                    <h2 className="text-2xl md:text-3xl font-black text-white leading-tight">{selectedMovie.title}</h2>
-                    <div className="flex flex-wrap gap-2 mt-2">
+                  {/* Primary Info */}
+                  <div className="flex-1 space-y-3.5 min-w-0 pt-0 md:pt-[3rem]">
+                    <div>
+                      <h2 className="text-3xl md:text-4xl font-extrabold text-white tracking-tight leading-tight drop-shadow-md">
+                        {selectedMovie.title}
+                      </h2>
+                      {selectedMovie.originalTitle && selectedMovie.originalTitle !== selectedMovie.title && (
+                        <p className="text-xs text-neutral-450 font-medium">
+                          Titolo originale: {selectedMovie.originalTitle}
+                        </p>
+                      )}
+                      {selectedMovie.tagline && (
+                        <p className="text-xs italic text-purple-400 font-bold mt-1 bg-purple-500/5 px-2.5 py-1 rounded inline-block border border-purple-500/10">
+                          "{selectedMovie.tagline}"
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Metadata Badges */}
+                    <div className="flex flex-wrap items-center gap-2">
                       {selectedMovie.year && (
-                        <span className="text-[10px] font-bold text-purple-400 bg-purple-400/10 px-2 py-0.5 rounded-md border border-purple-400/20">
+                        <span className="text-[10px] font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md border border-blue-500/20">
                           {selectedMovie.year}
                         </span>
                       )}
-                      {selectedMovie.genre && (
-                        <span className="text-[10px] font-bold text-neutral-400 bg-neutral-800 px-2 py-0.5 rounded-md border border-neutral-700">
-                          {selectedMovie.genre}
+                      {selectedMovie.contentRating && (
+                        <span className="text-[10px] font-bold text-red-400 bg-red-500/10 px-2 py-0.5 rounded-md border border-red-500/20 uppercase tracking-wider font-mono">
+                          {selectedMovie.contentRating}
                         </span>
+                      )}
+                      {selectedMovie.genre && selectedMovie.genre.split(',').map((g, idx) => (
+                        <span key={idx} className="text-[10px] font-bold text-neutral-300 bg-neutral-800 px-2 py-0.5 rounded-md border border-neutral-750">
+                          {g.trim()}
+                        </span>
+                      ))}
+                    </div>
+
+                    {selectedMovie.plot && (
+                      <p className="text-neutral-300 text-sm leading-relaxed max-w-2xl bg-neutral-950/40 p-4 rounded-xl border border-neutral-805">
+                        {selectedMovie.plot}
+                      </p>
+                    )}
+
+                    {/* Directing & Writing Teams */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-neutral-800/40">
+                      {selectedMovie.director && (
+                        <div className="space-y-0.5">
+                          <span className="text-[10px] font-black text-neutral-500 uppercase tracking-wider block">Regia</span>
+                          <span className="text-xs text-neutral-200 font-bold">{selectedMovie.director}</span>
+                        </div>
+                      )}
+                      {selectedMovie.screenwriters && (
+                        <div className="space-y-0.5">
+                          <span className="text-[10px] font-black text-neutral-500 uppercase tracking-wider block">Sceneggiatura</span>
+                          <span className="text-xs text-neutral-200 font-bold">{selectedMovie.screenwriters}</span>
+                        </div>
                       )}
                     </div>
                   </div>
+                </div>
 
-                  {selectedMovie.plot && (
-                    <div className="relative">
-                      <p className="text-neutral-300 text-sm leading-relaxed line-clamp-6 italic">
-                        "{selectedMovie.plot}"
-                      </p>
+                {/* Cast and Actors Horizontally Scrolling list */}
+                <div className="border-t border-neutral-800/60 pt-5">
+                  <h3 className="text-xs font-black uppercase tracking-widest text-neutral-400 mb-3 flex items-center gap-1.5">
+                    Cast & Attori Principali
+                  </h3>
+                  
+                  {!selectedMovie.actors || selectedMovie.actors.length === 0 ? (
+                    <p className="text-neutral-500 text-xs italic">La lista del cast non è registrata nel file .nfo. Usa la sezione "Edit Metadata" per cercarla con l'IA.</p>
+                  ) : (
+                    <div className="flex gap-4 overflow-x-auto pb-4 pr-2 scrollbar-thin scrollbar-thumb-neutral-800 scrollbar-track-transparent">
+                      {selectedMovie.actors.map((actor, idx) => (
+                        <div key={idx} className="flex gap-3 items-center p-2 bg-neutral-950/60 rounded-xl border border-neutral-800/80 shrink-0 min-w-[210px] max-w-[240px]">
+                          {/* Face Avatar */}
+                          <div className="w-12 h-12 rounded-full bg-neutral-800 border border-neutral-700 overflow-hidden shrink-0 flex items-center justify-center shadow-md">
+                            {actor.thumb ? (
+                              <img src={actor.thumb} alt={actor.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                            ) : (
+                              <span className="text-xs text-neutral-500 font-extrabold uppercase">{actor.name.charAt(0)}</span>
+                            )}
+                          </div>
+
+                          {/* Role names */}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white truncate leading-tight">{actor.name}</p>
+                            <p className="text-[10px] text-neutral-400 truncate mt-0.5">{actor.role || 'Nessun ruolo'}</p>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
+                </div>
 
-                  <div className="pt-4 space-y-2 border-t border-neutral-800/50">
-                    {selectedMovie.director && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black text-neutral-500 uppercase tracking-widest">Regia:</span>
-                        <span className="text-xs text-neutral-200 font-medium">{selectedMovie.director}</span>
-                      </div>
-                    )}
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-black text-neutral-500 uppercase tracking-widest">File:</span>
-                      <span className="text-[10px] text-neutral-500 font-mono truncate max-w-[150px]">{selectedMovie.videoFileName}</span>
-                    </div>
-                  </div>
+                {/* Original File Info Footnote */}
+                <div className="bg-neutral-950/40 p-3 rounded-lg border border-neutral-800/50 flex items-center justify-between text-[10px] text-neutral-500 font-mono mt-4">
+                  <span className="truncate max-w-[70%]">File: {selectedMovie.videoFileName}</span>
+                  <span className="shrink-0 bg-neutral-900 border border-neutral-800 px-2 py-0.5 rounded">
+                    Codice ID: {selectedMovie.id.substring(0, 16)}...
+                  </span>
                 </div>
               </div>
             </motion.div>
