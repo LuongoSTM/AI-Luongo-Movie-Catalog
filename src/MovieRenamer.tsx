@@ -193,8 +193,27 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
             const extension = lastDotIndex !== -1 ? name.substring(lastDotIndex) : '';
             const isAlreadyCorrect = CORRECT_PATTERN.test(nameWithoutExt) && !DIRTY_PATTERN.test(nameWithoutExt);
 
-            // webkitRelativePath ci dà il percorso relativo se disponibile
-            const path = (file as any).webkitRelativePath || '';
+            // webkitRelativePath ci dà il percorso relativo se disponibile.
+            // Rimuoviamo il primo segmento (il nome della cartella selezionata),
+            // poiché lo script batch verrà eseguito direttamente all'interno di quella cartella.
+            const rawPath = (file as any).webkitRelativePath || '';
+            let path = rawPath;
+            
+            const firstSlash = rawPath.indexOf('/');
+            const firstBackslash = rawPath.indexOf('\\');
+            let firstSeparator = -1;
+            if (firstSlash !== -1 && firstBackslash !== -1) {
+              firstSeparator = Math.min(firstSlash, firstBackslash);
+            } else if (firstSlash !== -1) {
+              firstSeparator = firstSlash;
+            } else if (firstBackslash !== -1) {
+              firstSeparator = firstBackslash;
+            }
+            
+            if (firstSeparator !== -1) {
+              path = rawPath.substring(firstSeparator + 1);
+            }
+
             let relativeDir = '';
             const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
             if (lastSlash !== -1) {

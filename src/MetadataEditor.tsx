@@ -211,11 +211,29 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
         const looksLikeMovie = DIRTY_PATTERN.test(lowerName) && !lowerName.endsWith('.txt') && !lowerName.endsWith('.nfo') && !lowerName.endsWith('.jpg') && !lowerName.endsWith('.srt');
 
         if (hasVideoExt || looksLikeMovie) {
+            const rawPath = (file as any).webkitRelativePath || '';
+            let path = rawPath;
+            
+            const firstSlash = rawPath.indexOf('/');
+            const firstBackslash = rawPath.indexOf('\\');
+            let firstSeparator = -1;
+            if (firstSlash !== -1 && firstBackslash !== -1) {
+              firstSeparator = Math.min(firstSlash, firstBackslash);
+            } else if (firstSlash !== -1) {
+              firstSeparator = firstSlash;
+            } else if (firstBackslash !== -1) {
+              firstSeparator = firstBackslash;
+            }
+            
+            if (firstSeparator !== -1) {
+              path = rawPath.substring(firstSeparator + 1);
+            }
+
             foundFiles.push({ 
                 name: file.name, 
                 handle: null, 
                 parentHandle: null, 
-                path: (file as any).webkitRelativePath || name 
+                path: path || name 
             });
         }
     }
