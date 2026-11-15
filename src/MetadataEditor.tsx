@@ -17,9 +17,11 @@ import {
   Download,
   HardDrive
 } from 'lucide-react';
-import { Type } from '@google/genai';
-import { getGenAI, getApiKeyStatus } from './lib/gemini';
 import { Logo } from './components/Logo';
+import {
+  embedMetadataIntoVideoFile,
+  getSupportedEmbedFormat
+} from './lib/videoTagger';
 
 declare global {
   interface Window {
@@ -47,6 +49,7 @@ interface VideoEntry {
   name: string;
   handle: any | null;
   parentHandle: any | null;
+  file?: File;
   path: string;
   relativeDir: string;
   siblingFiles?: Record<string, File>;
@@ -111,7 +114,8 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
   const [saveStatus, setSaveStatus] = useState<{ type: 'success' | 'error' | 'warning'; message: string } | null>(null);
 
   // Custom batch configuration states
-  const [bulkMode, setBulkMode] = useState<'all' | 'nfo' | 'images'>('all');
+  const [bulkMode, setBulkMode] = useState<'embed_all' | 'embed' | 'all' | 'nfo' | 'images'>('embed_all');
+  const [saveTarget, setSaveTarget] = useState<'both' | 'embed' | 'sidecar'>('both');
   const [overwriteNfo, setOverwriteNfo] = useState(false);
   const [overwriteImages, setOverwriteImages] = useState(false);
   const [activeTab, setActiveTab] = useState<'poster' | 'fanart'>('poster');
@@ -344,6 +348,8 @@ ${commentsXml}${actorXml}
       setLoading(false);
 
       setVideoFiles(vFiles);
+      setSaveTarget('both');
+      setBulkMode('embed_all');
       if (vFiles.length > 0) {
         await handleVideoSelect(vFiles[0]);
       } else {
@@ -387,6 +393,7 @@ ${commentsXml}${actorXml}
     const dirFilesMap = new Map<string, Record<string, File>>();
     const candidateVideos: {
       name: string;
+      file: File;
       path: string;
       relativeDir: string;
     }[] = [];
@@ -427,6 +434,7 @@ ${commentsXml}${actorXml}
       if (hasVideoExt || looksLikeMovie) {
         candidateVideos.push({
           name,
+          file,
           path,
           relativeDir
         });
@@ -440,6 +448,7 @@ ${commentsXml}${actorXml}
       name: v.name,
       handle: null,
       parentHandle: null,
+      file: v.file,
       path: v.path,
       relativeDir: v.relativeDir,
       siblingFiles: dirFilesMap.get(v.relativeDir) || {}
@@ -447,6 +456,8 @@ ${commentsXml}${actorXml}
 
     setSelectedFolderName(rootFolderName);
     setVideoFiles(foundFiles);
+    setSaveTarget('embed');
+    setBulkMode('all');
     setLoading(false);
 
     if (foundFiles.length > 0) {
@@ -617,67 +628,21 @@ ${commentsXml}${actorXml}
     setError(null);
     setSaveStatus(null);
     try {
-      const prompt = `
-        Act as an expert movie database API. I will give you a movie or TV show title.
-        Extract and provide the following metadata in JSON format. 
-        
-        CRITICAL INSTRUCTION: You MUST provide the 'description', 'tagline', and 'genre' strictly in ${formData.language}.
-        
-        Title to search: "${formData.name}"
-        
-        Respond ONLY with a valid JSON object with these keys:
-        - name (Cleaned original title)
-        - releaseDate (YYYY-MM-DD)
-        - genre (Comma separated, e.g., "Azione, Fantascienza" if Italian)
-        - actors (An array of objects: [{"name": "Actor Name", "role": "Character Name", "thumb": "Direct public HTTPS photo URL"}])
-        - director (Name of director)
-        - screenwriters (Name of writers)
-        - tagline (Short catchy phrase in ${formData.language})
-        - description (Detailed plot summary in ${formData.language})
-        - posterUrl (A direct public HTTPS URL to a high-quality movie poster image, preferably from a CDN like tmdb.org or fanart.tv)
-        - fanartUrl (A direct public HTTPS URL to a high-quality movie landscape/backdrop image, preferably from a CDN like tmdb.org or fanart.tv)
-      `;
-
-      const ai = getGenAI();
-      const result = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              releaseDate: { type: Type.STRING },
-              genre: { type: Type.STRING },
-              actors: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    role: { type: Type.STRING },
-                    thumb: { type: Type.STRING }
-                  },
-                  required: ['name']
-                }
-              },
-              director: { type: Type.STRING },
-              screenwriters: { type: Type.STRING },
-              tagline: { type: Type.STRING },
-              description: { type: Type.STRING },
-              posterUrl: { type: Type.STRING },
-              fanartUrl: { type: Type.STRING }
-            },
-            required: ['name', 'releaseDate', 'genre', 'description']
-          }
-        }
+      const response = await fetch('/api/gemini/metadata', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: formData.name,
+          language: formData.language
+        })
       });
 
-      const responseText = result.text;
-      if (responseText) {
-        const data = JSON.parse(responseText);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Errore IA: Impossibile recuperare i metadati');
+      }
 
+      if (data) {
         let formattedActors: Actor[] = [];
         if (Array.isArray(data.actors)) {
           formattedActors = data.actors.map((act: any) => ({
@@ -712,44 +677,102 @@ ${commentsXml}${actorXml}
       }
     } catch (err: any) {
       console.error('Error searching metadata:', err);
-      let errorMessage = 'Errore IA: Impossibile recuperare i metadati';
-      let diagnostic = '';
-
-      if (err.message?.startsWith('API_KEY_MISSING')) {
-        const parts = err.message.split('|');
-        const varName = parts[1] || 'Sconosciuta';
-        const varValue = parts[2] || 'null';
-        errorMessage = `CHIAVE MANCANTE: La variabile '${varName}' sembra non essere configurata correttamente.`;
-        diagnostic = `Variabile rilevata: ${varName} (${varValue})`;
-      } else if (
-        err.status === 401 ||
-        err.status === 403 ||
-        err.message?.toLowerCase().includes('api key')
-      ) {
-        errorMessage =
-          'CHIAVE NON VALIDA: La chiave API nei Settings non è corretta o non ha i permessi per Gemini API.';
-      } else if (err.message) {
-        errorMessage = `Errore IA: ${err.message}`;
-      }
-
-      setError({ message: errorMessage, diagnostic });
+      setError({
+        message: err?.message || 'Errore IA: Impossibile recuperare i metadati'
+      });
     } finally {
       setLoading(false);
     }
+  };
+
+  const blobToEmbeddableCoverBytes = async (blob: Blob | null): Promise<Uint8Array | null> => {
+    if (!blob || blob.size === 0) return null;
+    const rawBytes = new Uint8Array(await blob.arrayBuffer());
+    const isJpeg =
+      rawBytes.length >= 3 &&
+      rawBytes[0] === 0xff &&
+      rawBytes[1] === 0xd8 &&
+      rawBytes[2] === 0xff;
+    const isPng =
+      rawBytes.length >= 8 &&
+      rawBytes[0] === 0x89 &&
+      rawBytes[1] === 0x50 &&
+      rawBytes[2] === 0x4e &&
+      rawBytes[3] === 0x47;
+    if (isJpeg || isPng) {
+      return rawBytes;
+    }
+
+    // Convert WebP/GIF/AVIF into standard JPEG so MP4 covr and MKV cover.jpg stay 100% compatible
+    try {
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image decode error'));
+          el.src = objectUrl;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 600;
+        canvas.height = img.naturalHeight || 900;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return rawBytes;
+        ctx.drawImage(img, 0, 0);
+        const jpegBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.92)
+        );
+        if (jpegBlob && jpegBlob.size > 0) {
+          return new Uint8Array(await jpegBlob.arrayBuffer());
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      // Fall back to original bytes if canvas conversion fails
+    }
+    return rawBytes;
   };
 
   const fetchImageBlob = async (
     url: string | null
   ): Promise<{ blob: Blob | null; failed: boolean }> => {
     if (!url) return { blob: null, failed: false };
+
+    if (url.startsWith('blob:') || url.startsWith('data:')) {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) return { blob: null, failed: true };
+        const blob = await response.blob();
+        if (!blob || blob.size === 0) return { blob: null, failed: true };
+        return { blob, failed: false };
+      } catch (e) {
+        console.error('Errore fetch immagine locale:', e);
+        return { blob: null, failed: true };
+      }
+    }
+
+    // Try direct fetch first, then fall back to server image proxy to bypass CORS restrictions
     try {
       const response = await fetch(url);
-      if (!response.ok) return { blob: null, failed: true };
-      const blob = await response.blob();
+      if (response.ok) {
+        const blob = await response.blob();
+        if (blob && blob.size > 0 && blob.type.startsWith('image/')) {
+          return { blob, failed: false };
+        }
+      }
+    } catch {
+      // Expected for CORS-protected hosts; try server proxy below
+    }
+
+    try {
+      const proxyRes = await fetch(`/api/proxy-image?url=${encodeURIComponent(url)}`);
+      if (!proxyRes.ok) return { blob: null, failed: true };
+      const blob = await proxyRes.blob();
       if (!blob || blob.size === 0) return { blob: null, failed: true };
       return { blob, failed: false };
     } catch (e) {
-      console.error('Errore fetch immagine:', e);
+      console.error('Errore fetch immagine via proxy:', e);
       return { blob: null, failed: true };
     }
   };
@@ -835,13 +858,38 @@ ${commentsXml}${actorXml}
 
     try {
       const baseName = getBaseName(selectedVideo.name);
+      const wantsEmbed = saveTarget === 'embed' || saveTarget === 'both';
+      const wantsSidecar = saveTarget === 'sidecar' || saveTarget === 'both';
+      const embedFormat = getSupportedEmbedFormat(selectedVideo.name);
+
+      const posterRes = await fetchImageBlob(posterUrl);
+      const fanartRes = await fetchImageBlob(fanartUrl);
+      let imageWarning = posterRes.failed || fanartRes.failed;
+      const posterBytes = await blobToEmbeddableCoverBytes(posterRes.blob);
+
+      const embedPayload = {
+        title: formData.name || baseName,
+        type: formData.type,
+        releaseDate: formData.releaseDate,
+        genre: formData.genre,
+        director: formData.director,
+        screenwriters: formData.screenwriters,
+        tagline: formData.tagline,
+        description: formData.description,
+        comments: formData.comments,
+        contentRating: formData.contentRating,
+        episodeName: formData.episodeName,
+        actors: formData.actors,
+        posterBytes
+      };
 
       // Case 1: Direct Disk Write (File System Access API available)
-      if (selectedVideo.parentHandle) {
-        const hasPerm = await ensureWritePermission(
+      if (selectedVideo.parentHandle && selectedVideo.handle) {
+        const hasDirPerm = await ensureWritePermission(
           dirHandle || selectedVideo.parentHandle
         );
-        if (!hasPerm) {
+        const hasFilePerm = await ensureWritePermission(selectedVideo.handle);
+        if (!hasDirPerm || !hasFilePerm) {
           setSaveStatus({
             type: 'error',
             message:
@@ -850,34 +898,85 @@ ${commentsXml}${actorXml}
           return;
         }
 
-        const { imageWarning } = await saveNfoAndPosterDirect(
-          selectedVideo,
-          formData,
-          posterUrl,
-          fanartUrl,
-          true
-        );
+        let embeddedOk = false;
+        let unsupportedNote = '';
 
-        if (imageWarning) {
+        if (wantsEmbed) {
+          if (embedFormat) {
+            const diskFile = await selectedVideo.handle.getFile();
+            await embedMetadataIntoVideoFile(diskFile, selectedVideo.handle, embedPayload);
+            embeddedOk = true;
+          } else {
+            unsupportedNote =
+              ' Formato video non compatibile con tag interni (.mp4/.mkv supportati); salvati file .nfo/.jpg.';
+          }
+        }
+
+        if (wantsSidecar || (wantsEmbed && !embedFormat)) {
+          const sidecarRes = await saveNfoAndPosterDirect(
+            selectedVideo,
+            formData,
+            posterUrl,
+            fanartUrl,
+            true
+          );
+          if (sidecarRes.imageWarning) imageWarning = true;
+        }
+
+        if (unsupportedNote) {
           setSaveStatus({
             type: 'warning',
-            message: `File ${baseName}.nfo salvato nella cartella! Alcune immagini online esterne non sono scaricabili automaticamente per blocco CORS: scaricale sul PC e caricale con l'icona upload.`
+            message: `File .nfo/${posterRes.blob ? 'cover' : 'metadati'} salvati nella cartella.${unsupportedNote}`
+          });
+        } else if (imageWarning) {
+          setSaveStatus({
+            type: 'warning',
+            message: embeddedOk
+              ? `Metadati scritti direttamente in "${selectedVideo.name}"! Un'immagine online era bloccata da CORS: per incorporarla, caricala dal PC.`
+              : `File ${baseName}.nfo salvato! Un'immagine online era bloccata da CORS: caricala dal PC.`
           });
         } else {
           setSaveStatus({
             type: 'success',
-            message: `Metadati (${baseName}.nfo) e immagini salvati direttamente nella cartella del film!`
+            message: embeddedOk && wantsSidecar
+              ? `Metadati e locandina scritti direttamente in "${selectedVideo.name}" + file .nfo/.jpg salvati!`
+              : embeddedOk
+              ? `Metadati e locandina scritti direttamente dentro "${selectedVideo.name}"!`
+              : `Metadati (${baseName}.nfo) e immagini salvati nella cartella!`
           });
         }
         return;
       }
 
-      // Case 2: Browser Compatibility / Fallback Mode (download ready-to-use NFO + images ZIP)
-      const nfoContent = buildNfoXml(formData);
-      const posterRes = await fetchImageBlob(posterUrl);
-      const fanartRes = await fetchImageBlob(fanartUrl);
-      const imageWarning = posterRes.failed || fanartRes.failed;
+      // Case 2: Browser Compatibility / Fallback Mode (download tagged video file and/or NFO/ZIP)
+      if (wantsEmbed && embedFormat && selectedVideo.file) {
+        const res = await embedMetadataIntoVideoFile(
+          selectedVideo.file,
+          null,
+          embedPayload
+        );
+        if (res.blob) {
+          triggerDownload(res.blob, selectedVideo.name);
+        }
 
+        if (wantsSidecar) {
+          const nfoBlob = new Blob([buildNfoXml(formData)], {
+            type: 'application/xml;charset=utf-8'
+          });
+          triggerDownload(nfoBlob, `${baseName}.nfo`);
+        }
+
+        setSaveStatus({
+          type: imageWarning ? 'warning' : 'success',
+          message: imageWarning
+            ? `File video "${selectedVideo.name}" scaricato con tutti i metadati scritti dentro! L'immagine online era bloccata da CORS: per includerla, caricala dal PC.`
+            : `File video "${selectedVideo.name}" scaricato con metadati e locandina scritti direttamente nel file!`
+        });
+        return;
+      }
+
+      // Fallback sidecar (.nfo / .zip)
+      const nfoContent = buildNfoXml(formData);
       if (posterRes.blob || fanartRes.blob) {
         const zip = new JSZip();
         zip.file(`${baseName}.nfo`, nfoContent);
@@ -892,10 +991,13 @@ ${commentsXml}${actorXml}
         triggerDownload(zipBlob, zipName);
 
         setSaveStatus({
-          type: imageWarning ? 'warning' : 'success',
-          message: imageWarning
-            ? `Pacchetto "${zipName}" scaricato con .nfo! Un'immagine online esterna era bloccata da CORS: per includerla, caricala dal PC.`
-            : `Pacchetto "${zipName}" scaricato! Estrai i file nella cartella di "${selectedVideo.name}" per usarli su Plex/Kodi.`
+          type: imageWarning || (wantsEmbed && !embedFormat) ? 'warning' : 'success',
+          message:
+            wantsEmbed && !embedFormat
+              ? `Formato non supportato per tag interni (.mp4/.mkv supportati). Scaricato "${zipName}" con .nfo e immagini.`
+              : imageWarning
+              ? `Pacchetto "${zipName}" scaricato con .nfo! Un'immagine online era bloccata da CORS.`
+              : `Pacchetto "${zipName}" scaricato! Estrai i file nella cartella di "${selectedVideo.name}".`
         });
       } else {
         const nfoBlob = new Blob([nfoContent], {
@@ -905,18 +1007,20 @@ ${commentsXml}${actorXml}
         triggerDownload(nfoBlob, nfoFilename);
 
         setSaveStatus({
-          type: imageWarning ? 'warning' : 'success',
-          message: imageWarning
-            ? `File "${nfoFilename}" scaricato! L'immagine online era bloccata da CORS: per salvarla insieme al film, caricala dal PC con upload.`
-            : `File "${nfoFilename}" scaricato! Copialo nella cartella di "${selectedVideo.name}" per Plex/Kodi.`
+          type: imageWarning || (wantsEmbed && !embedFormat) ? 'warning' : 'success',
+          message:
+            wantsEmbed && !embedFormat
+              ? `Formato non supportato per tag interni (.mp4/.mkv supportati). Scaricato "${nfoFilename}".`
+              : `File "${nfoFilename}" scaricato! Copialo nella cartella di "${selectedVideo.name}".`
         });
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Errore salvataggio:', err);
       setSaveStatus({
         type: 'error',
-        message:
-          'Errore durante il salvataggio. Assicurati di aver concesso i permessi alla cartella.'
+        message: err?.message
+          ? `Errore salvataggio: ${err.message}`
+          : 'Errore durante il salvataggio. Assicurati di aver concesso i permessi alla cartella.'
       });
     } finally {
       setLoading(false);
@@ -931,6 +1035,19 @@ ${commentsXml}${actorXml}
     }
 
     const isDirectMode = Boolean(videoFiles[0]?.parentHandle);
+    const wantsEmbed = bulkMode === 'embed' || bulkMode === 'embed_all';
+    const wantsNfo = bulkMode === 'embed_all' || bulkMode === 'all' || bulkMode === 'nfo';
+    const wantsImages = bulkMode === 'embed_all' || bulkMode === 'all' || bulkMode === 'images';
+
+    if (!isDirectMode && wantsEmbed) {
+      setSaveStatus({
+        type: 'warning',
+        message:
+          'La scrittura in blocco dentro i file video richiede l\'accesso diretto alla cartella (apri in una nuova scheda con Chrome/Edge). In questa modalità usa "Solo Metadati/Immagini" o salva i singoli video.'
+      });
+      return;
+    }
+
     if (isDirectMode && dirHandle) {
       const hasPerm = await ensureWritePermission(dirHandle);
       if (!hasPerm) {
@@ -960,7 +1077,7 @@ ${commentsXml}${actorXml}
         try {
           const baseName = getBaseName(video.name);
 
-          let needsNfo = bulkMode === 'all' || bulkMode === 'nfo';
+          let needsNfo = wantsNfo;
           if (needsNfo && !overwriteNfo) {
             if (video.parentHandle) {
               try {
@@ -976,7 +1093,7 @@ ${commentsXml}${actorXml}
             }
           }
 
-          let needsImages = bulkMode === 'all' || bulkMode === 'images';
+          let needsImages = wantsImages;
           if (needsImages && !overwriteImages) {
             if (video.parentHandle) {
               try {
@@ -999,72 +1116,28 @@ ${commentsXml}${actorXml}
             }
           }
 
-          if (!needsNfo && !needsImages) {
+          const canEmbedThisVideo = wantsEmbed && Boolean(getSupportedEmbedFormat(video.name));
+
+          if (!needsNfo && !needsImages && !canEmbedThisVideo) {
             skippedCount++;
             continue;
           }
 
-          const prompt = `
-            Act as an expert movie database API. I will give you a movie or TV show title.
-            Extract and provide the following metadata in JSON format. 
-            
-            CRITICAL INSTRUCTION: You MUST provide the 'description', 'tagline', and 'genre' strictly in ${formData.language}.
-            
-            Title to search: "${baseName}"
-            
-            Respond ONLY with a valid JSON object with these keys:
-            - name (Cleaned original title)
-            - releaseDate (YYYY-MM-DD or YYYY)
-            - genre (Comma separated)
-            - actors (An array of objects: [{"name": "Actor Name", "role": "Character Name", "thumb": "Direct public HTTPS photo URL"}])
-            - director (Name)
-            - screenwriters (Name)
-            - tagline (Short catchphrase)
-            - description (Detailed plot summary)
-            - posterUrl (A direct public HTTPS URL to a high-quality movie poster image, preferably from a CDN like tmdb.org or fanart.tv)
-            - fanartUrl (A direct public HTTPS URL to a high-quality movie landscape/backdrop image, preferably from a CDN like tmdb.org or fanart.tv)
-          `;
-
-          const ai = getGenAI();
-          const result = await ai.models.generateContent({
-            model: 'gemini-3-flash-preview',
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  name: { type: Type.STRING },
-                  releaseDate: { type: Type.STRING },
-                  genre: { type: Type.STRING },
-                  actors: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        name: { type: Type.STRING },
-                        role: { type: Type.STRING },
-                        thumb: { type: Type.STRING }
-                      },
-                      required: ['name']
-                    }
-                  },
-                  director: { type: Type.STRING },
-                  screenwriters: { type: Type.STRING },
-                  tagline: { type: Type.STRING },
-                  description: { type: Type.STRING },
-                  posterUrl: { type: Type.STRING },
-                  fanartUrl: { type: Type.STRING }
-                },
-                required: ['name', 'releaseDate', 'genre', 'description']
-              }
-            }
+          const response = await fetch('/api/gemini/metadata', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: baseName,
+              language: formData.language
+            })
           });
 
-          const responseText = result.text;
-          if (responseText) {
-            const data = JSON.parse(responseText);
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data?.error || 'Errore IA');
+          }
 
+          if (data) {
             let formattedActors: Actor[] = [];
             if (Array.isArray(data.actors)) {
               formattedActors = data.actors.map((act: any) => ({
@@ -1092,14 +1165,37 @@ ${commentsXml}${actorXml}
               comments: ''
             };
 
-            if (video.parentHandle) {
-              await saveNfoAndPosterDirect(
-                video,
-                finalMetadata,
-                needsImages ? data.posterUrl || null : null,
-                needsImages ? data.fanartUrl || null : null,
-                needsNfo
-              );
+            if (video.parentHandle && video.handle) {
+              if (canEmbedThisVideo) {
+                const pRes = data.posterUrl ? await fetchImageBlob(data.posterUrl) : { blob: null, failed: false };
+                const posterBytes = await blobToEmbeddableCoverBytes(pRes.blob);
+                const diskFile = await video.handle.getFile();
+                await embedMetadataIntoVideoFile(diskFile, video.handle, {
+                  title: finalMetadata.name,
+                  type: finalMetadata.type,
+                  releaseDate: finalMetadata.releaseDate,
+                  genre: finalMetadata.genre,
+                  director: finalMetadata.director,
+                  screenwriters: finalMetadata.screenwriters,
+                  tagline: finalMetadata.tagline,
+                  description: finalMetadata.description,
+                  comments: finalMetadata.comments,
+                  contentRating: finalMetadata.contentRating,
+                  episodeName: finalMetadata.episodeName,
+                  actors: finalMetadata.actors,
+                  posterBytes
+                });
+              }
+
+              if (needsNfo || needsImages) {
+                await saveNfoAndPosterDirect(
+                  video,
+                  finalMetadata,
+                  needsImages ? data.posterUrl || null : null,
+                  needsImages ? data.fanartUrl || null : null,
+                  needsNfo
+                );
+              }
             } else if (batchZip) {
               const prefix = video.relativeDir ? `${video.relativeDir}/` : '';
               if (needsNfo) {
@@ -1372,7 +1468,7 @@ ${commentsXml}${actorXml}
                 <Info className="w-5 h-5 text-purple-400" />
               </div>
               <p className="text-sm text-white font-bold leading-relaxed">
-                L&apos;app salva file <span className="text-purple-400">.nfo</span> e <span className="text-purple-400">.jpg</span>. È la soluzione reale usata da Plex/Kodi per non appesantire il file video.
+                L&apos;app scrive i metadati e la locandina <span className="text-purple-400">direttamente nel file del film</span> (.mp4, .m4v, .mov, .mkv) e può anche salvare <span className="text-purple-400">.nfo</span> e <span className="text-purple-400">.jpg</span>.
               </p>
             </div>
             <div className="h-px bg-neutral-800 w-full" />
@@ -1453,26 +1549,6 @@ ${commentsXml}${actorXml}
                   </p>
                 </div>
 
-                {error.message.includes('CHIAVE') && (
-                  <div className="p-3 bg-black/40 rounded-lg border border-white/10 text-[10px] font-mono space-y-1">
-                    <div className="flex items-center gap-2 text-blue-400">
-                      <ShieldAlert className="w-3 h-3" />
-                      <span>Diagnosi Sistema:</span>
-                    </div>
-                    <p className="text-neutral-400">
-                      Stato Variabile: <span className="text-white">{getApiKeyStatus()}</span>
-                    </p>
-                    {error.diagnostic && (
-                      <p className="text-neutral-400">
-                        Dettaglio: <span className="text-white">{error.diagnostic}</span>
-                      </p>
-                    )}
-                    <p className="text-neutral-500 italic">
-                      Se &quot;NOT_FOUND&quot;, aggiungi GEMINI_API_KEY nei Settings.
-                    </p>
-                  </div>
-                )}
-
                 {isSecurityError && (
                   <button
                     type="button"
@@ -1538,7 +1614,7 @@ ${commentsXml}${actorXml}
             {selectedVideo && !isDirectSaveActive && (
               <div className="pl-[5.75rem]">
                 <p className="text-[11px] text-amber-300/80">
-                  Il browser attuale non supporta la scrittura diretta su disco: cliccando <strong>Save Metadata</strong> o <strong>Esegui Batch</strong> scaricherai i file <code>.nfo</code> e le immagini pronti da copiare nella cartella del film.
+                  Modalità Download attiva: cliccando <strong>Save Metadata</strong> verrà scaricato il file video aggiornato con i metadati (e/o <code>.nfo</code>/<code>.zip</code>). Per sovrascrivere direttamente i file nella cartella senza riscaricarli, apri l&apos;app in una nuova scheda con Chrome o Edge.
                 </p>
               </div>
             )}
@@ -1568,7 +1644,9 @@ ${commentsXml}${actorXml}
                       onChange={(e: any) => setBulkMode(e.target.value)}
                       className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 text-xs focus:ring-1 focus:ring-purple-500 outline-none text-neutral-200"
                     >
-                      <option value="all">Completa (NFO + Poster + Fanart)</option>
+                      <option value="embed_all">Nel File Video + NFO + Img</option>
+                      <option value="embed">Solo dentro il File Video (.mp4/.mkv)</option>
+                      <option value="all">Solo Esterni (NFO + Poster + Fanart)</option>
                       <option value="nfo">Solo Metadati (.nfo)</option>
                       <option value="images">Solo Immagini (Poster/Fanart)</option>
                     </select>
@@ -1929,15 +2007,12 @@ ${commentsXml}${actorXml}
             </div>
 
             <div className="mt-2 p-4 bg-neutral-900 border border-neutral-700 rounded-xl shadow-inner">
-              <h4 className="text-sm font-black text-white uppercase tracking-widest mb-3 flex items-center gap-2">
-                <ShieldAlert className="w-5 h-5 text-purple-400" /> OPZIONI AVANZATE
+              <h4 className="text-sm font-black text-white uppercase tracking-widest mb-2 flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-purple-400" /> SCRITTURA DIRETTA NEL FILE VIDEO
               </h4>
-              <p className="text-sm text-white font-bold mb-3 leading-relaxed">
-                Se vuoi assolutamente &quot;nascondere&quot; i metadati dentro il file video (MKV), puoi usare questo comando via terminale dopo aver salvato i file con l&apos;app:
+              <p className="text-xs text-neutral-300 leading-relaxed">
+                Selezionando <strong>Scrivi nel File Video</strong> o <strong>Nel File Video + .nfo/.jpg</strong> in basso, l&apos;app scrive titolo, data, genere, regia, sceneggiatori, cast, descrizione, tagline e copertina direttamente dentro i file <code>.mp4</code>, <code>.m4v</code>, <code>.mov</code>, <code>.mkv</code> e <code>.webm</code>.
               </p>
-              <code className="block p-3 bg-black rounded-lg text-xs text-purple-400 break-all font-mono border border-neutral-800 shadow-lg">
-                mkvpropedit &quot;{selectedVideo?.name || 'film.mkv'}&quot; --tags all:&quot;{selectedVideo ? getBaseName(selectedVideo.name) : 'film'}.nfo&quot; --attachment-add &quot;poster.jpg&quot;
-              </code>
             </div>
           </div>
 
@@ -1967,7 +2042,17 @@ ${commentsXml}${actorXml}
                 )}
               </AnimatePresence>
             </div>
-            <div className="flex gap-3 shrink-0">
+            <div className="flex items-center gap-3 shrink-0">
+              <select
+                value={saveTarget}
+                onChange={(e) => setSaveTarget(e.target.value as 'both' | 'embed' | 'sidecar')}
+                className="bg-neutral-900 border border-neutral-700 rounded-full px-3 py-1.5 text-xs text-neutral-200 focus:border-purple-500 outline-none"
+                title="Modalità di salvataggio metadati"
+              >
+                <option value="embed">Scrivi nel File Video</option>
+                <option value="both">Nel File Video + .nfo/.jpg</option>
+                <option value="sidecar">Solo .nfo + .jpg</option>
+              </select>
               <button
                 type="button"
                 onClick={onBack}

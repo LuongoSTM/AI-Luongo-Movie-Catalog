@@ -94,10 +94,10 @@ export default function Manual({ onBack }: { onBack: () => void }) {
                   <li>Esegui il comando: <code className="text-blue-400">npm install</code> per installare le dipendenze.</li>
                   <li>Crea un file chiamato <code className="text-blue-400">.env</code> nella cartella principale.</li>
                   <li>Apri il file .env e inserisci la tua chiave API in questo formato:<br/>
-                      <code className="text-emerald-400 bg-neutral-950 print:bg-white px-2 py-1 rounded block mt-1">VITE_GEMINI_API_KEY=la_tua_chiave_qui</code>
+                      <code className="text-emerald-400 bg-neutral-950 print:bg-white px-2 py-1 rounded block mt-1">GEMINI_API_KEY=la_tua_chiave_qui</code>
                   </li>
                   <li>Esegui il comando: <code className="text-blue-400">npm run dev</code></li>
-                  <li>Apri il browser all'indirizzo <code className="text-blue-400">http://localhost:5173</code> (o quello indicato nel terminale).</li>
+                  <li>Apri il browser all'indirizzo <code className="text-blue-400">http://localhost:3000</code> (o quello indicato nel terminale).</li>
                 </ol>
               </div>
             </div>

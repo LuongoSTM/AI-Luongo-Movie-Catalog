@@ -1,12 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Type } from '@google/genai';
-import { getGenAI, getApiKeyStatus } from './lib/gemini';
 import { FolderOpen, Sparkles, Download, CheckCircle2, FileVideo, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp, ArrowLeft, Save, ShieldAlert, Search, CheckSquare, Square } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { jsPDF } from 'jspdf';
 import { Logo } from './components/Logo';
-
-// AI client is now initialized lazily via getGenAI()
 
 declare global {
   interface Window {
@@ -250,110 +246,37 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
     setError('');
 
     try {
-      const ai = getGenAI();
       const fileNames = filesToAnalyze.map(f => f.originalName);
-      
-      const prompt = specificFiles 
-        ? `I have a list of messy movie filenames that were difficult to parse previously. Please try harder to extract the actual movie title, release year, original movie title (if different), director, actors, and edition details from each filename. 
-        CRITICAL INSTRUCTIONS:
-        1. You MUST clean the title. Replace dots and underscores with spaces.
-        2. Remove all technical tags: resolution (1080p, 720p, 4k), codecs (x264, HEVC, h264), audio tags (ITA, ENG, AC3, DTS), source (Bluray, BDRip, DVDrip), and release group names.
-        3. Capitalize the title correctly (e.g., "The Matrix", not "the matrix").
-        4. If the release year is missing from the filename but you recognize the movie, YOU MUST PROVIDE THE CORRECT YEAR.
-        5. Provide the original movie title (e.g., the English title if the filename is in Italian).
-        
-        Filenames:\n${JSON.stringify(fileNames)}`
-        : `I have a list of messy movie filenames. Extract the actual movie title, release year, original movie title, director, actors, and edition details. 
-        CRITICAL: Clean the title by replacing dots/underscores with spaces and removing all technical tags (1080p, Bluray, x264, ITA, ENG, etc.). Capitalize correctly. If the year is missing but you know the movie, provide the year.
-        
-        Filenames:\n${JSON.stringify(fileNames)}`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              results: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    originalName: { type: Type.STRING },
-                    cleanTitle: { type: Type.STRING },
-                    year: { type: Type.STRING },
-                    originalTitle: { type: Type.STRING },
-                    director: { type: Type.STRING },
-                    actors: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    edition: { type: Type.STRING }
-                  },
-                  required: ["originalName", "cleanTitle", "year"]
-                }
-              }
-            },
-            required: ["results"]
-          }
-        }
+      const response = await fetch('/api/gemini/rename-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileNames,
+          retryHarder: Boolean(specificFiles)
+        })
       });
 
-      const responseText = response.text;
-      if (responseText) {
-        try {
-          const parsed = JSON.parse(responseText);
-          if (!parsed.results || !Array.isArray(parsed.results)) {
-            throw new Error("Formato JSON non valido: array 'results' mancante.");
-          }
-          aiData = parsed.results;
-        } catch (parseErr) {
-          console.error("JSON Parse Error:", parseErr, responseText);
-          setError("L'Intelligenza Artificiale ha restituito dati in un formato non leggibile. Prova a riavviare l'analisi o a selezionare meno file alla volta.");
-          setLoading(false);
-          return;
-        }
-      } else {
-        setError("L'IA non ha restituito alcun dato. Potrebbe esserci un problema temporaneo con il servizio. Riprova tra poco.");
+      const parsed = await response.json();
+      if (!response.ok) {
+        setError(parsed?.error || "Errore sconosciuto durante l'analisi. Riprova tra poco.");
         setLoading(false);
         return;
       }
-    } catch (err: any) {
-      console.error("API Error:", err);
-      let errorMessage = "Errore sconosciuto durante l'analisi. Riprova tra poco.";
-      let diagnostic = "";
-      
-      if (err.message?.startsWith('API_KEY_MISSING')) {
-        const parts = err.message.split('|');
-        const varName = parts[1] || "Sconosciuta";
-        const varValue = parts[2] || "null";
-        errorMessage = `CHIAVE MANCANTE: La variabile '${varName}' sembra non essere configurata correttamente.`;
-        diagnostic = `Variabile rilevata: ${varName} (${varValue})`;
-      } else if (err.status === 429 || err.message?.includes('429') || err.message?.toLowerCase().includes('quota')) {
-        errorMessage = "LIMITE RAGGIUNTO: Hai superato la quota gratuita. Attendi un minuto e riprova.";
-      } else if (err.status === 401 || err.status === 403 || err.message?.toLowerCase().includes('api key')) {
-        errorMessage = "CHIAVE NON VALIDA: La chiave API inserita nei Settings non è corretta o non ha i permessi per Gemini API.";
-      } else if (err.message?.toLowerCase().includes('fetch') || err.message?.toLowerCase().includes('network')) {
-        errorMessage = "Errore di rete. Controlla la tua connessione internet e riprova.";
-      } else if (err.message) {
-        errorMessage = `Errore durante l'analisi: ${err.message}`;
+
+      if (!parsed.results || !Array.isArray(parsed.results)) {
+        setError("L'Intelligenza Artificiale ha restituito dati in un formato non leggibile. Prova a riavviare l'analisi o a selezionare meno file alla volta.");
+        setLoading(false);
+        return;
       }
 
-      setError(
-        <div className="space-y-3">
-          <p>{errorMessage}</p>
-          <div className="mt-4 p-3 bg-blue-900/30 border border-blue-500/30 rounded-lg text-xs font-mono text-blue-200">
-            <p className="font-bold mb-1 flex items-center gap-2">
-              <ShieldAlert className="w-3 h-3" /> Diagnosi Sistema:
-            </p>
-            <p>Stato Variabile: <span className="text-white font-bold">{getApiKeyStatus()}</span></p>
-            {diagnostic && <p>Dettaglio: <span className="text-white">{diagnostic}</span></p>}
-            <p className="mt-2 text-[10px] opacity-70 italic">
-              Se lo stato è NOT_FOUND, la chiave non è stata salvata correttamente nel menu Secrets.
-              Se è PLACEHOLDER, la chiave inserita non sembra valida.
-            </p>
-          </div>
-        </div>
-      );
+      aiData = parsed.results;
+    } catch (err: any) {
+      console.error("API Error:", err);
+      const errorMessage = err?.message?.toLowerCase().includes('fetch') || err?.message?.toLowerCase().includes('network')
+        ? "Errore di rete. Controlla la tua connessione internet e riprova."
+        : (err?.message ? `Errore durante l'analisi: ${err.message}` : "Errore sconosciuto durante l'analisi. Riprova tra poco.");
+
+      setError(errorMessage);
       setLoading(false);
       return;
     }
@@ -851,17 +774,6 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
                 <div>
                   <p className="font-bold text-lg">{isSecurityError ? 'Funzione Bloccata dall\'Anteprima' : 'Errore'}</p>
                   <p className="text-sm text-neutral-300">{error}</p>
-                  
-                  {error.includes("CHIAVE") && (
-                    <div className="mt-4 p-3 bg-black/40 rounded-xl border border-white/10 text-xs font-mono space-y-2">
-                      <div className="flex items-center gap-2 text-blue-400">
-                        <ShieldAlert className="w-3 h-3" />
-                        <span>Diagnosi Sistema:</span>
-                      </div>
-                      <p className="text-neutral-400">Stato Variabile: <span className="text-white">{getApiKeyStatus()}</span></p>
-                      <p className="text-neutral-500 italic">Se lo stato è NOT_FOUND, la chiave non è stata salvata correttamente nel menu Settings.</p>
-                    </div>
-                  )}
                 </div>
               </div>
               {isSecurityError && (
