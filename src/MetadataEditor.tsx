@@ -22,6 +22,7 @@ import {
   embedMetadataIntoVideoFile,
   getSupportedEmbedFormat
 } from './lib/videoTagger';
+import type { SharedLibrary, PendingEditTarget } from './lib/sharedLibrary';
 
 declare global {
   interface Window {
@@ -62,6 +63,10 @@ interface EditorError {
 
 interface MetadataEditorProps {
   onBack: () => void;
+  sharedLibrary: SharedLibrary | null;
+  onLibraryChange: (lib: SharedLibrary) => void;
+  pendingEditTarget: PendingEditTarget | null;
+  onConsumeEditTarget: () => void;
 }
 
 const getBaseName = (fileName: string): string => {
@@ -96,14 +101,22 @@ const triggerDownload = (blob: Blob, filename: string) => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
-export default function MetadataEditor({ onBack }: MetadataEditorProps) {
+export default function MetadataEditor({
+  onBack,
+  sharedLibrary,
+  onLibraryChange,
+  pendingEditTarget,
+  onConsumeEditTarget
+}: MetadataEditorProps) {
   const [dirHandle, setDirHandle] = useState<any>(null);
-  const [selectedFolderName, setSelectedFolderName] = useState<string>('');
+  const [selectedFolderName, setSelectedFolderName] = useState<string>(sharedLibrary?.folderName || '');
   const [videoFiles, setVideoFiles] = useState<VideoEntry[]>([]);
   const [selectedVideo, setSelectedVideo] = useState<VideoEntry | null>(null);
   const [loading, setLoading] = useState(false);
   const [posterUrl, setPosterUrl] = useState<string | null>(null);
   const [fanartUrl, setFanartUrl] = useState<string | null>(null);
+  const [groundingSources, setGroundingSources] = useState<Array<{ url: string; title?: string }>>([]);
+  const [imageVerificationNote, setImageVerificationNote] = useState<string>('');
 
   const [error, setError] = useState<EditorError | null>(null);
   const [isSecurityError, setIsSecurityError] = useState(false);
@@ -119,6 +132,7 @@ export default function MetadataEditor({ onBack }: MetadataEditorProps) {
   const [overwriteNfo, setOverwriteNfo] = useState(false);
   const [overwriteImages, setOverwriteImages] = useState(false);
   const [activeTab, setActiveTab] = useState<'poster' | 'fanart'>('poster');
+  const loadedFromSharedRef = useRef(false);
 
   const canUseDirectoryPicker =
     typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
@@ -326,13 +340,140 @@ ${commentsXml}${actorXml}
     return foundFiles;
   };
 
+  const parseFileListToEntries = (fileList: File[], rootNameOverride?: string) => {
+    let rootFolderName = rootNameOverride || 'Cartella selezionata';
+    const dirFilesMap = new Map<string, Record<string, File>>();
+    const candidateVideos: {
+      name: string;
+      file: File;
+      path: string;
+      relativeDir: string;
+    }[] = [];
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      const name = file.name;
+      const lowerName = name.toLowerCase();
+      const rawPath = ((file as any).webkitRelativePath || '').replace(/\\/g, '/');
+
+      let path = name;
+      if (rawPath) {
+        const firstSlash = rawPath.indexOf('/');
+        if (firstSlash !== -1) {
+          if (i === 0 && !rootNameOverride) {
+            rootFolderName = rawPath.substring(0, firstSlash) || rootFolderName;
+          }
+          path = rawPath.substring(firstSlash + 1);
+        }
+      }
+
+      const lastSlash = path.lastIndexOf('/');
+      const relativeDir = lastSlash !== -1 ? path.substring(0, lastSlash) : '';
+
+      if (!dirFilesMap.has(relativeDir)) {
+        dirFilesMap.set(relativeDir, {});
+      }
+      dirFilesMap.get(relativeDir)![lowerName] = file;
+
+      const hasVideoExt = VIDEO_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+      const looksLikeMovie =
+        DIRTY_PATTERN.test(lowerName) &&
+        !lowerName.endsWith('.txt') &&
+        !lowerName.endsWith('.nfo') &&
+        !lowerName.endsWith('.jpg') &&
+        !lowerName.endsWith('.srt');
+
+      if (hasVideoExt || looksLikeMovie) {
+        candidateVideos.push({ name, file, path, relativeDir });
+      }
+    }
+
+    const foundFiles: VideoEntry[] = candidateVideos.map((v) => ({
+      name: v.name,
+      handle: null,
+      parentHandle: null,
+      file: v.file,
+      path: v.path,
+      relativeDir: v.relativeDir,
+      siblingFiles: dirFilesMap.get(v.relativeDir) || {}
+    }));
+
+    return { foundFiles, rootFolderName };
+  };
+
+  const pickInitialVideo = (entries: VideoEntry[], target: PendingEditTarget | null) => {
+    if (entries.length === 0) return null;
+    if (target) {
+      const byPath = entries.find((v) => v.path === target.path);
+      if (byPath) return byPath;
+      const byName = entries.find((v) => v.name === target.name);
+      if (byName) return byName;
+    }
+    return entries[0];
+  };
+
+  useEffect(() => {
+    if (loadedFromSharedRef.current || !sharedLibrary) return;
+    loadedFromSharedRef.current = true;
+
+    const loadShared = async () => {
+      setLoading(true);
+      setError(null);
+      setSaveStatus(null);
+
+      if (sharedLibrary.dirHandle) {
+        setDirHandle(sharedLibrary.dirHandle);
+        setSelectedFolderName(sharedLibrary.folderName);
+        const vFiles = await scanDirectoryForVideos(sharedLibrary.dirHandle);
+        setVideoFiles(vFiles);
+        setSaveTarget('both');
+        setBulkMode('embed_all');
+        setLoading(false);
+
+        const initial = pickInitialVideo(vFiles, pendingEditTarget);
+        if (pendingEditTarget) onConsumeEditTarget();
+        if (initial) {
+          await handleVideoSelect(initial);
+        } else {
+          setSelectedVideo(null);
+          setError({
+            message: 'Nessun file video trovato in questa cartella o nelle sue sottocartelle.'
+          });
+        }
+      } else if (sharedLibrary.fileList && sharedLibrary.fileList.length > 0) {
+        setDirHandle(null);
+        const { foundFiles, rootFolderName } = parseFileListToEntries(
+          sharedLibrary.fileList,
+          sharedLibrary.folderName
+        );
+        setSelectedFolderName(rootFolderName);
+        setVideoFiles(foundFiles);
+        setSaveTarget('embed');
+        setBulkMode('all');
+        setLoading(false);
+
+        const initial = pickInitialVideo(foundFiles, pendingEditTarget);
+        if (pendingEditTarget) onConsumeEditTarget();
+        if (initial) {
+          await handleVideoSelect(initial);
+        } else {
+          setSelectedVideo(null);
+          setError({ message: 'Nessun file video trovato in questa cartella.' });
+        }
+      } else {
+        setLoading(false);
+      }
+    };
+
+    loadShared();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedLibrary]);
+
   const handleFolderSelect = async () => {
     setError(null);
     setIsSecurityError(false);
     setSaveStatus(null);
 
-    // If inside an iframe or browser doesn't support showDirectoryPicker,
-    // immediately use the compatible webkitdirectory input so the user can still select a folder!
     if (isIframe || !canUseDirectoryPicker) {
       fileInputRef.current?.click();
       return;
@@ -340,8 +481,10 @@ ${commentsXml}${actorXml}
 
     try {
       const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      const folderLabel = handle.name || 'Cartella selezionata';
       setDirHandle(handle);
-      setSelectedFolderName(handle.name || 'Cartella selezionata');
+      setSelectedFolderName(folderLabel);
+      onLibraryChange({ folderName: folderLabel, dirHandle: handle, fileList: null });
 
       setLoading(true);
       const vFiles = await scanDirectoryForVideos(handle);
@@ -366,7 +509,6 @@ ${commentsXml}${actorXml}
         err.name === 'SecurityError' ||
         err.message?.includes('Cross origin sub frames')
       ) {
-        // Automatic fallback to standard directory input
         fileInputRef.current?.click();
       } else if (err.name !== 'AbortError') {
         setError({
@@ -383,81 +525,20 @@ ${commentsXml}${actorXml}
   ) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
+    const filesArray: File[] = Array.from(fileList as FileList);
+    e.target.value = '';
 
     setLoading(true);
     setError(null);
     setSaveStatus(null);
     setDirHandle(null);
 
-    let rootFolderName = 'Cartella selezionata';
-    const dirFilesMap = new Map<string, Record<string, File>>();
-    const candidateVideos: {
-      name: string;
-      file: File;
-      path: string;
-      relativeDir: string;
-    }[] = [];
-
-    for (let i = 0; i < fileList.length; i++) {
-      const file = fileList[i];
-      const name = file.name;
-      const lowerName = name.toLowerCase();
-      const rawPath = ((file as any).webkitRelativePath || '').replace(/\\/g, '/');
-
-      let path = name;
-      if (rawPath) {
-        const firstSlash = rawPath.indexOf('/');
-        if (firstSlash !== -1) {
-          if (i === 0) {
-            rootFolderName = rawPath.substring(0, firstSlash) || rootFolderName;
-          }
-          path = rawPath.substring(firstSlash + 1);
-        }
-      }
-
-      const lastSlash = path.lastIndexOf('/');
-      const relativeDir = lastSlash !== -1 ? path.substring(0, lastSlash) : '';
-
-      if (!dirFilesMap.has(relativeDir)) {
-        dirFilesMap.set(relativeDir, {});
-      }
-      dirFilesMap.get(relativeDir)![lowerName] = file;
-
-      const hasVideoExt = VIDEO_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
-      const looksLikeMovie =
-        DIRTY_PATTERN.test(lowerName) &&
-        !lowerName.endsWith('.txt') &&
-        !lowerName.endsWith('.nfo') &&
-        !lowerName.endsWith('.jpg') &&
-        !lowerName.endsWith('.srt');
-
-      if (hasVideoExt || looksLikeMovie) {
-        candidateVideos.push({
-          name,
-          file,
-          path,
-          relativeDir
-        });
-      }
-    }
-
-    // Reset input value so the same folder can be re-selected later
-    e.target.value = '';
-
-    const foundFiles: VideoEntry[] = candidateVideos.map((v) => ({
-      name: v.name,
-      handle: null,
-      parentHandle: null,
-      file: v.file,
-      path: v.path,
-      relativeDir: v.relativeDir,
-      siblingFiles: dirFilesMap.get(v.relativeDir) || {}
-    }));
-
+    const { foundFiles, rootFolderName } = parseFileListToEntries(filesArray);
     setSelectedFolderName(rootFolderName);
     setVideoFiles(foundFiles);
     setSaveTarget('embed');
     setBulkMode('all');
+    onLibraryChange({ folderName: rootFolderName, dirHandle: null, fileList: filesArray });
     setLoading(false);
 
     if (foundFiles.length > 0) {
@@ -490,6 +571,8 @@ ${commentsXml}${actorXml}
     }));
     setPosterUrl(null);
     setFanartUrl(null);
+    setGroundingSources([]);
+    setImageVerificationNote('');
 
     try {
       const posterExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
@@ -627,6 +710,8 @@ ${commentsXml}${actorXml}
     setLoading(true);
     setError(null);
     setSaveStatus(null);
+    setGroundingSources([]);
+    setImageVerificationNote('');
     try {
       const response = await fetch('/api/gemini/metadata', {
         method: 'POST',
@@ -668,11 +753,34 @@ ${commentsXml}${actorXml}
           description: data.description || prev.description
         }));
 
+        if (Array.isArray(data.sources)) {
+          setGroundingSources(data.sources);
+        }
+
+        const missing: string[] = [];
         if (data.posterUrl && !posterUrl) {
           setPosterUrl(data.posterUrl);
+        } else if (!data.posterUrl && !posterUrl) {
+          missing.push('locandina');
         }
         if (data.fanartUrl && !fanartUrl) {
           setFanartUrl(data.fanartUrl);
+        } else if (!data.fanartUrl && !fanartUrl) {
+          missing.push('sfondo');
+        }
+        const notes: string[] = [];
+        if (data.grounded === false) {
+          notes.push(
+            'Ricerca Google live non disponibile per quota della chiave attuale: metadati generati dalla conoscenza del modello.'
+          );
+        }
+        if (missing.length > 0) {
+          notes.push(
+            `Nessun URL verificato trovato per ${missing.join(' e ')}. Usa l'icona di ricerca sulla cornice a sinistra e carica l'immagine dal PC.`
+          );
+        }
+        if (notes.length > 0) {
+          setImageVerificationNote(notes.join(' '));
         }
       }
     } catch (err: any) {
@@ -1298,7 +1406,7 @@ ${commentsXml}${actorXml}
           </div>
           <div className="flex flex-col">
             <h1 className="text-lg font-bold text-white leading-none">
-              Edit Media Metadata
+              Modifica Metadati
             </h1>
             <p className="text-[9px] font-medium text-neutral-500 uppercase tracking-widest leading-none mt-1">
               Progettato e sviluppato da Fiore Luongo
@@ -1473,7 +1581,7 @@ ${commentsXml}${actorXml}
             </div>
             <div className="h-px bg-neutral-800 w-full" />
             <div className="flex items-center gap-2">
-              <label className="w-1/3 text-xs text-right text-neutral-400">Release:</label>
+              <label className="w-1/3 text-xs text-right text-neutral-400">Uscita:</label>
               <input
                 type="date"
                 name="releaseDate"
@@ -1483,7 +1591,7 @@ ${commentsXml}${actorXml}
               />
             </div>
             <div className="flex items-center gap-2">
-              <label className="w-1/3 text-xs text-right text-neutral-400">Genre:</label>
+              <label className="w-1/3 text-xs text-right text-neutral-400">Genere:</label>
               <input
                 type="text"
                 name="genre"
@@ -1494,23 +1602,23 @@ ${commentsXml}${actorXml}
               />
             </div>
             <div className="flex items-center gap-2">
-              <label className="w-1/3 text-xs text-right text-neutral-400">Rating:</label>
+              <label className="w-1/3 text-xs text-right text-neutral-400">Classif.:</label>
               <select
                 name="contentRating"
                 value={formData.contentRating}
                 onChange={handleInputChange}
                 className="w-2/3 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none"
               >
-                <option>No Rating</option>
-                <option>G</option>
-                <option>PG</option>
-                <option>PG-13</option>
-                <option>R</option>
-                <option>NC-17</option>
+                <option value="No Rating">Nessuna</option>
+                <option value="G">G</option>
+                <option value="PG">PG</option>
+                <option value="PG-13">PG-13</option>
+                <option value="R">R</option>
+                <option value="NC-17">NC-17</option>
               </select>
             </div>
             <div className="flex items-center gap-2">
-              <label className="w-1/3 text-xs text-right text-neutral-400">Def:</label>
+              <label className="w-1/3 text-xs text-right text-neutral-400">Qualità:</label>
               <select
                 name="definition"
                 value={formData.definition}
@@ -1614,7 +1722,7 @@ ${commentsXml}${actorXml}
             {selectedVideo && !isDirectSaveActive && (
               <div className="pl-[5.75rem]">
                 <p className="text-[11px] text-amber-300/80">
-                  Modalità Download attiva: cliccando <strong>Save Metadata</strong> verrà scaricato il file video aggiornato con i metadati (e/o <code>.nfo</code>/<code>.zip</code>). Per sovrascrivere direttamente i file nella cartella senza riscaricarli, apri l&apos;app in una nuova scheda con Chrome o Edge.
+                  Modalità Download attiva: cliccando <strong>Salva Metadati</strong> verrà scaricato il file video aggiornato con i metadati (e/o <code>.nfo</code>/<code>.zip</code>). Per sovrascrivere direttamente i file nella cartella senza riscaricarli, apri l&apos;app in una nuova scheda con Chrome o Edge.
                 </p>
               </div>
             )}
@@ -1773,7 +1881,7 @@ ${commentsXml}${actorXml}
 
             <div className="flex items-center gap-3">
               <label className="w-20 text-xs text-right text-neutral-400 shrink-0">
-                Type:
+                Tipo:
               </label>
               <select
                 name="type"
@@ -1781,14 +1889,14 @@ ${commentsXml}${actorXml}
                 onChange={handleInputChange}
                 className="w-32 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none"
               >
-                <option>Movies</option>
-                <option>TV Shows</option>
+                <option value="Movies">Film</option>
+                <option value="TV Shows">Serie TV</option>
               </select>
             </div>
 
             <div className="flex items-center gap-3">
               <label className="w-20 text-xs text-right text-neutral-400 shrink-0">
-                Name:
+                Titolo:
               </label>
               <input
                 type="text"
@@ -1797,7 +1905,7 @@ ${commentsXml}${actorXml}
                 onChange={handleInputChange}
                 className="flex-1 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none text-white font-bold"
               />
-              <label className="text-xs text-neutral-400">Lang:</label>
+              <label className="text-xs text-neutral-400">Lingua:</label>
               <select
                 name="language"
                 value={formData.language}
@@ -1805,24 +1913,46 @@ ${commentsXml}${actorXml}
                 className="w-24 bg-neutral-950 border border-neutral-800 rounded-md px-2 py-1 text-xs focus:border-purple-500 outline-none"
               >
                 <option value="Italiano">Italiano</option>
-                <option value="English">English</option>
+                <option value="English">Inglese</option>
               </select>
             </div>
 
-            <div className="flex items-center gap-3 pl-[5.75rem]">
-              <button
-                type="button"
-                onClick={handleSearch}
-                disabled={loading || !formData.name}
-                className="flex items-center gap-2 px-4 py-1.5 bg-purple-600/20 text-purple-400 border border-purple-500/30 rounded-full hover:bg-purple-600/30 transition-colors disabled:opacity-50 text-xs font-bold"
-              >
-                {loading ? (
-                  <div className="w-3 h-3 border-2 border-purple-400 border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <Search className="w-3 h-3" />
+            <div className="flex flex-col gap-2 pl-[5.75rem]">
+              <div className="flex items-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleSearch}
+                  disabled={loading || !formData.name}
+                  className="flex items-center gap-2 px-4 py-1.5 bg-purple-600/20 text-purple-400 border border-purple-500/30 rounded-full hover:bg-purple-600/30 transition-colors disabled:opacity-50 text-xs font-bold"
+                >
+                  {loading ? (
+                    <div className="w-3 h-3 border-2 border-purple-400 border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Search className="w-3 h-3" />
+                  )}
+                  {loading ? 'Ricerca web in corso...' : 'Cerca Metadati con IA'}
+                </button>
+                {groundingSources.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-neutral-400">
+                    <span>Fonti:</span>
+                    {groundingSources.map((src, idx) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-blue-400 hover:text-blue-300 hover:border-blue-500/40 truncate max-w-[160px] transition-colors"
+                        title={src.title || src.url}
+                      >
+                        {src.title || `Fonte ${idx + 1}`}
+                      </a>
+                    ))}
+                  </div>
                 )}
-                {loading ? 'Ricerca in corso...' : 'Cerca Metadati con IA'}
-              </button>
+              </div>
+              {imageVerificationNote && (
+                <p className="text-[11px] text-amber-300/90">{imageVerificationNote}</p>
+              )}
             </div>
           </div>
 
@@ -1831,7 +1961,7 @@ ${commentsXml}${actorXml}
             {formData.type === 'TV Shows' && (
               <div className="flex items-center gap-3">
                 <label className="w-20 text-xs text-right text-neutral-400">
-                  Episode:
+                  Episodio:
                 </label>
                 <input
                   type="text"
@@ -1948,7 +2078,7 @@ ${commentsXml}${actorXml}
             </div>
 
             <div className="flex items-center gap-3">
-              <label className="w-20 text-xs text-right text-neutral-400">Director:</label>
+              <label className="w-20 text-xs text-right text-neutral-400">Regia:</label>
               <input
                 type="text"
                 name="director"
@@ -1959,7 +2089,7 @@ ${commentsXml}${actorXml}
             </div>
 
             <div className="flex items-center gap-3">
-              <label className="w-20 text-xs text-right text-neutral-400">Writers:</label>
+              <label className="w-20 text-xs text-right text-neutral-400">Scenegg.:</label>
               <input
                 type="text"
                 name="screenwriters"
@@ -1970,7 +2100,7 @@ ${commentsXml}${actorXml}
             </div>
 
             <div className="flex items-center gap-3">
-              <label className="w-20 text-xs text-right text-neutral-400">Tagline:</label>
+              <label className="w-20 text-xs text-right text-neutral-400">Slogan:</label>
               <input
                 type="text"
                 name="tagline"
@@ -1982,7 +2112,7 @@ ${commentsXml}${actorXml}
 
             <div className="flex items-start gap-3">
               <label className="w-20 text-xs text-right text-neutral-400 pt-1">
-                Desc:
+                Trama:
               </label>
               <textarea
                 name="description"
@@ -1995,7 +2125,7 @@ ${commentsXml}${actorXml}
 
             <div className="flex items-start gap-3">
               <label className="w-20 text-xs text-right text-neutral-400 pt-1">
-                Comments:
+                Note:
               </label>
               <textarea
                 name="comments"
@@ -2058,7 +2188,7 @@ ${commentsXml}${actorXml}
                 onClick={onBack}
                 className="px-4 py-1.5 rounded-full border border-neutral-700 text-neutral-300 hover:bg-neutral-800 transition-colors text-xs font-medium"
               >
-                Cancel
+                Annulla
               </button>
               <button
                 type="button"
@@ -2067,7 +2197,7 @@ ${commentsXml}${actorXml}
                 className="px-6 py-1.5 rounded-full bg-purple-600 hover:bg-purple-500 disabled:bg-neutral-800 disabled:text-neutral-500 text-white transition-colors text-xs font-medium shadow-[0_0_15px_rgba(147,51,234,0.3)] flex items-center gap-2"
               >
                 <Save className="w-3 h-3" />
-                Save Metadata
+                Salva Metadati
               </button>
             </div>
           </div>

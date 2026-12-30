@@ -6,20 +6,49 @@ import MetadataEditor from './MetadataEditor';
 import MovieCatalog from './MovieCatalog';
 import Manual from './Manual';
 import { Logo } from './components/Logo';
+import type { SharedLibrary, PendingEditTarget } from './lib/sharedLibrary';
 
 export default function App() {
   const [view, setView] = useState<'home' | 'renamer' | 'catalog' | 'metadata' | 'manual'>('home');
+  const [sharedLibrary, setSharedLibrary] = useState<SharedLibrary | null>(null);
+  const [pendingEditTarget, setPendingEditTarget] = useState<PendingEditTarget | null>(null);
+
+  const handleEditFromCatalog = (target: PendingEditTarget) => {
+    setPendingEditTarget(target);
+    setView('metadata');
+  };
 
   if (view === 'renamer') {
-    return <MovieRenamer onBack={() => setView('home')} />;
+    return (
+      <MovieRenamer
+        onBack={() => setView('home')}
+        sharedLibrary={sharedLibrary}
+        onLibraryChange={setSharedLibrary}
+      />
+    );
   }
   
   if (view === 'catalog') {
-    return <MovieCatalog onBack={() => setView('home')} />;
+    return (
+      <MovieCatalog
+        onBack={() => setView('home')}
+        sharedLibrary={sharedLibrary}
+        onLibraryChange={setSharedLibrary}
+        onEditMovie={handleEditFromCatalog}
+      />
+    );
   }
   
   if (view === 'metadata') {
-    return <MetadataEditor onBack={() => setView('home')} />;
+    return (
+      <MetadataEditor
+        onBack={() => setView('home')}
+        sharedLibrary={sharedLibrary}
+        onLibraryChange={setSharedLibrary}
+        pendingEditTarget={pendingEditTarget}
+        onConsumeEditTarget={() => setPendingEditTarget(null)}
+      />
+    );
   }
 
   if (view === 'manual') {
@@ -94,7 +123,7 @@ export default function App() {
                 <Wand2 className="w-8 h-8 text-blue-400" />
               </div>
               <h2 className="text-2xl font-bold text-white mb-3 flex items-center justify-between">
-                Movie Renamer
+                Rinomina Film
                 <ArrowRight className="w-6 h-6 text-neutral-600 group-hover:text-blue-400 transition-colors transform group-hover:translate-x-2" />
               </h2>
               <p className="text-neutral-400 leading-relaxed text-sm md:text-base">
@@ -116,7 +145,7 @@ export default function App() {
                 <Library className="w-8 h-8 text-purple-400" />
               </div>
               <h2 className="text-2xl font-bold text-white mb-3 flex items-center justify-between">
-                Movie Catalog
+                Catalogo Film
                 <ArrowRight className="w-6 h-6 text-neutral-600 group-hover:text-purple-400 transition-colors transform group-hover:translate-x-2" />
               </h2>
               <p className="text-neutral-400 leading-relaxed text-sm md:text-base">
@@ -138,7 +167,7 @@ export default function App() {
                 <FileEdit className="w-8 h-8 text-emerald-400" />
               </div>
               <h2 className="text-2xl font-bold text-white mb-3 flex items-center justify-between">
-                Edit Metadata
+                Modifica Metadati
                 <ArrowRight className="w-6 h-6 text-neutral-600 group-hover:text-emerald-400 transition-colors transform group-hover:translate-x-2" />
               </h2>
               <p className="text-neutral-400 leading-relaxed text-sm md:text-base">

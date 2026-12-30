@@ -3,13 +3,13 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = 'gemini-3.5-flash-lite';
 
 let cachedAI: GoogleGenAI | null = null;
 let cachedConfigKey = '';
@@ -48,6 +48,9 @@ function getServerAI(): GoogleGenAI {
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build'
+        },
+        retryOptions: {
+          attempts: 1
         }
       }
     });
@@ -56,15 +59,15 @@ function getServerAI(): GoogleGenAI {
   return cachedAI;
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fn();
     } catch (err: any) {
       lastError = err;
-      const status = err?.status || err?.code;
-      const isRetryable = status === 429 || status === 503 || status === 500;
+      const status = Number(err?.status || err?.code || 0);
+      const isRetryable = status === 503 || status === 500;
       if (!isRetryable || attempt === maxRetries) {
         throw err;
       }
@@ -108,11 +111,11 @@ function mapGeminiError(err: any): { status: number; message: string; code: stri
     };
   }
 
-  if (status === 429 || msg.includes('429') || msg.toLowerCase().includes('quota')) {
+  if (status === 429 || msg.includes('429') || msg.toLowerCase().includes('quota') || msg.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
       code: 'RATE_LIMITED',
-      message: 'LIMITE RAGGIUNTO: Troppe richieste al servizio IA. Attendi qualche istante e riprova.'
+      message: 'LIMITE RAGGIUNTO: Quota o troppe richieste al servizio IA. Attendi qualche istante e riprova, oppure verifica il piano della chiave in Settings > Secrets.'
     };
   }
 
@@ -129,6 +132,147 @@ function mapGeminiError(err: any): { status: number; message: string; code: stri
     code: 'GEMINI_ERROR',
     message: msg ? `Errore IA: ${msg}` : 'Errore imprevisto durante la chiamata al servizio IA.'
   };
+}
+
+function isAllowedExternalUrl(rawUrl: string): URL | null {
+  try {
+    const parsedUrl = new URL(rawUrl);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      return null;
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^169\.254\./.test(host)
+    ) {
+      return null;
+    }
+    return parsedUrl;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyImageUrl(rawUrl: unknown): Promise<string> {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const parsed = isAllowedExternalUrl(trimmed);
+  if (!parsed) return '';
+
+  const check = async (method: 'HEAD' | 'GET') => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(parsed.toString(), {
+        method,
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; MovieMetadataFetcher/1.0)',
+          Accept: 'image/*,*/*;q=0.8'
+        }
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (method === 'GET' && res.body) {
+        res.body.cancel().catch(() => {});
+      }
+      return res.ok && ct.startsWith('image/');
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  if (await check('HEAD')) return parsed.toString();
+  if (await check('GET')) return parsed.toString();
+  return '';
+}
+
+function parseJsonFromModelText(raw: string): any {
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenceMatch && fenceMatch[1]) {
+      return JSON.parse(fenceMatch[1].trim());
+    }
+    const firstBrace = trimmed.indexOf('{');
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('INVALID_JSON_OUTPUT');
+  }
+}
+
+function extractCitationSources(interaction: any): Array<{ url: string; title?: string }> {
+  const seen = new Set<string>();
+  const sources: Array<{ url: string; title?: string }> = [];
+  for (const step of interaction?.steps ?? []) {
+    if (step?.type === 'model_output') {
+      for (const block of step?.content ?? []) {
+        if (block?.type === 'text') {
+          for (const ann of block?.annotations ?? []) {
+            if (ann?.type === 'url_citation' && typeof ann.url === 'string' && !seen.has(ann.url)) {
+              seen.add(ann.url);
+              sources.push({
+                url: ann.url,
+                title: typeof ann.title === 'string' ? ann.title : undefined
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+  return sources.slice(0, 6);
+}
+
+async function runInteractionWithSearchFallback(
+  ai: GoogleGenAI,
+  params: any
+): Promise<{ interaction: any; grounded: boolean }> {
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create(
+        {
+          ...params,
+          tools: [{ type: 'google_search' }]
+        },
+        { timeout: 12000, maxRetries: 0 }
+      )
+    );
+    return { interaction, grounded: true };
+  } catch (err: any) {
+    const status = Number(err?.status || err?.code || 0);
+    const msg = extractReadableErrorMessage(err);
+    const lowerMsg = msg.toLowerCase();
+    const isGroundingUnavailable =
+      status === 429 ||
+      status === 400 ||
+      msg.includes('RESOURCE_EXHAUSTED') ||
+      lowerMsg.includes('google_search') ||
+      lowerMsg.includes('timed out') ||
+      lowerMsg.includes('timeout');
+    if (!isGroundingUnavailable) {
+      throw err;
+    }
+    console.warn('Google Search grounding unavailable, falling back to standard Gemini call:', status, msg.slice(0, 120));
+    const fallbackInteraction = await withRetry(() =>
+      ai.interactions.create(params, { timeout: 20000, maxRetries: 0 })
+    );
+    return { interaction: fallbackInteraction, grounded: false };
+  }
 }
 
 async function startServer() {
@@ -150,71 +294,86 @@ async function startServer() {
 
       const ai = getServerAI();
       const prompt = `
-        Act as an expert movie database API. I will give you a movie or TV show title.
-        Extract and provide the following metadata in JSON format.
-
+        Use Google Search to verify accurate, up-to-date metadata for this movie or TV show.
         CRITICAL INSTRUCTION: You MUST provide the 'description', 'tagline', and 'genre' strictly in ${language}.
+        For 'posterUrl' and 'fanartUrl', return direct public HTTPS image URLs (such as image.tmdb.org, upload.wikimedia.org, m.media-amazon.com, or fanart.tv) ONLY if you find them in search results and they point directly to an image file (.jpg, .jpeg, .png, .webp). If you cannot verify a direct image URL, return an empty string "".
 
         Title to search: "${title}"
 
         Respond ONLY with a valid JSON object with these keys:
-        - name (Cleaned original title)
+        - name (Cleaned official title)
         - releaseDate (YYYY-MM-DD)
         - genre (Comma separated, e.g., "Azione, Fantascienza" if Italian)
-        - actors (An array of objects: [{"name": "Actor Name", "role": "Character Name", "thumb": "Direct public HTTPS photo URL"}])
+        - actors (Array of up to 10 main cast objects: [{"name": "Actor Name", "role": "Character Name", "thumb": "Verified HTTPS photo URL or empty string"}])
         - director (Name of director)
-        - screenwriters (Name of writers)
+        - screenwriters (Name of screenwriters)
         - tagline (Short catchy phrase in ${language})
         - description (Detailed plot summary in ${language})
-        - posterUrl (A direct public HTTPS URL to a high-quality movie poster image, preferably from a CDN like tmdb.org or fanart.tv)
-        - fanartUrl (A direct public HTTPS URL to a high-quality movie landscape/backdrop image, preferably from a CDN like tmdb.org or fanart.tv)
+        - posterUrl (Verified direct HTTPS poster image URL or empty string)
+        - fanartUrl (Verified direct HTTPS landscape/backdrop image URL or empty string)
       `;
 
-      const result = await withRetry(() =>
-        ai.models.generateContent({
-          model: MODEL_NAME,
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                releaseDate: { type: Type.STRING },
-                genre: { type: Type.STRING },
-                actors: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      name: { type: Type.STRING },
-                      role: { type: Type.STRING },
-                      thumb: { type: Type.STRING }
-                    },
-                    required: ['name']
-                  }
-                },
-                director: { type: Type.STRING },
-                screenwriters: { type: Type.STRING },
-                tagline: { type: Type.STRING },
-                description: { type: Type.STRING },
-                posterUrl: { type: Type.STRING },
-                fanartUrl: { type: Type.STRING }
+      const { interaction, grounded } = await runInteractionWithSearchFallback(ai, {
+        model: MODEL_NAME,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              releaseDate: { type: 'string' },
+              genre: { type: 'string' },
+              actors: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    role: { type: 'string' },
+                    thumb: { type: 'string' }
+                  },
+                  required: ['name']
+                }
               },
-              required: ['name', 'releaseDate', 'genre', 'description']
-            }
+              director: { type: 'string' },
+              screenwriters: { type: 'string' },
+              tagline: { type: 'string' },
+              description: { type: 'string' },
+              posterUrl: { type: 'string' },
+              fanartUrl: { type: 'string' }
+            },
+            required: ['name', 'releaseDate', 'genre', 'description']
           }
-        })
-      );
+        }
+      });
 
-      const responseText = result.text;
+      const responseText = interaction.output_text;
       if (!responseText) {
         res.status(502).json({ error: "L'IA non ha restituito alcun dato. Riprova tra poco." });
         return;
       }
 
-      const data = JSON.parse(responseText);
-      res.json(data);
+      const data = parseJsonFromModelText(responseText);
+      const [verifiedPoster, verifiedFanart] = await Promise.all([
+        verifyImageUrl(data?.posterUrl),
+        verifyImageUrl(data?.fanartUrl)
+      ]);
+      const sources = grounded ? extractCitationSources(interaction) : [];
+
+      res.json({
+        ...data,
+        posterUrl: verifiedPoster,
+        fanartUrl: verifiedFanart,
+        grounded,
+        imageVerification: {
+          posterFound: Boolean(verifiedPoster),
+          fanartFound: Boolean(verifiedFanart)
+        },
+        sources
+      });
     } catch (err: any) {
       console.error('Server /api/gemini/metadata error:', err);
       const mapped = mapGeminiError(err);
@@ -250,39 +409,39 @@ async function startServer() {
         
         Filenames:\n${JSON.stringify(fileNames)}`;
 
-      const result = await withRetry(() =>
-        ai.models.generateContent({
-          model: MODEL_NAME,
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                results: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      originalName: { type: Type.STRING },
-                      cleanTitle: { type: Type.STRING },
-                      year: { type: Type.STRING },
-                      originalTitle: { type: Type.STRING },
-                      director: { type: Type.STRING },
-                      actors: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      edition: { type: Type.STRING }
-                    },
-                    required: ['originalName', 'cleanTitle', 'year']
-                  }
+      const { interaction, grounded } = await runInteractionWithSearchFallback(ai, {
+        model: MODEL_NAME,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              results: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    originalName: { type: 'string' },
+                    cleanTitle: { type: 'string' },
+                    year: { type: 'string' },
+                    originalTitle: { type: 'string' },
+                    director: { type: 'string' },
+                    actors: { type: 'array', items: { type: 'string' } },
+                    edition: { type: 'string' }
+                  },
+                  required: ['originalName', 'cleanTitle', 'year']
                 }
-              },
-              required: ['results']
-            }
+              }
+            },
+            required: ['results']
           }
-        })
-      );
+        }
+      });
 
-      const responseText = result.text;
+      const responseText = interaction.output_text;
       if (!responseText) {
         res.status(502).json({
           error: "L'IA non ha restituito alcun dato. Potrebbe esserci un problema temporaneo con il servizio. Riprova tra poco."
@@ -290,7 +449,7 @@ async function startServer() {
         return;
       }
 
-      const parsed = JSON.parse(responseText);
+      const parsed = parseJsonFromModelText(responseText);
       if (!parsed.results || !Array.isArray(parsed.results)) {
         res.status(502).json({
           error: "L'Intelligenza Artificiale ha restituito dati in un formato non leggibile. Prova a riavviare l'analisi o a selezionare meno file alla volta."
@@ -298,7 +457,7 @@ async function startServer() {
         return;
       }
 
-      res.json({ results: parsed.results });
+      res.json({ results: parsed.results, grounded });
     } catch (err: any) {
       console.error('Server /api/gemini/rename-analyze error:', err);
       const mapped = mapGeminiError(err);
@@ -314,33 +473,9 @@ async function startServer() {
         return;
       }
 
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(rawUrl);
-      } catch {
-        res.status(400).json({ error: 'URL non valido.' });
-        return;
-      }
-
-      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-        res.status(400).json({ error: 'Protocollo non supportato.' });
-        return;
-      }
-
-      const host = parsedUrl.hostname.toLowerCase();
-      if (
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host === '0.0.0.0' ||
-        host === '::1' ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal') ||
-        /^10\./.test(host) ||
-        /^192\.168\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-        /^169\.254\./.test(host)
-      ) {
-        res.status(403).json({ error: 'Host non consentito.' });
+      const parsedUrl = isAllowedExternalUrl(rawUrl);
+      if (!parsedUrl) {
+        res.status(403).json({ error: 'URL non valido o host non consentito.' });
         return;
       }
 

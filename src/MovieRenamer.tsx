@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { FolderOpen, Sparkles, Download, CheckCircle2, FileVideo, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp, ArrowLeft, Save, ShieldAlert, Search, CheckSquare, Square } from 'lucide-react';
+import { FolderOpen, Sparkles, Download, CheckCircle2, FileVideo, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp, ArrowLeft, ShieldAlert, Search, CheckSquare, Square, Pencil, Check, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { jsPDF } from 'jspdf';
 import { Logo } from './components/Logo';
+import type { SharedLibrary } from './lib/sharedLibrary';
 
 declare global {
   interface Window {
@@ -47,9 +48,17 @@ const VIDEO_EXTENSIONS = [
 const CORRECT_PATTERN = /^.+ \(\d{4}\)$/;
 const DIRTY_PATTERN = /(1080p|720p|2160p|4k|bluray|bdrip|brrip|dvdrip|web-dl|webrip|x264|h264|hevc|x265|ita|eng|dts|ac3|aac|multisub|remux|xvid|divx|h265|h.264|h.265|10bit|hdr|dovi|vision|atvp|amzn|netflix|nf|dnp|dsnp|cyber|iamable|juggs|rarbg|ettv|tpx|tgx|psa|qxr|yify|yts|evans|galaxy|mkv|mp4|avi)/i;
 
-export default function MovieRenamer({ onBack }: { onBack: () => void }) {
+interface MovieRenamerProps {
+  onBack: () => void;
+  sharedLibrary: SharedLibrary | null;
+  onLibraryChange: (lib: SharedLibrary) => void;
+}
+
+const stripZeroWidth = (str: string) => str.replace(/[\u200B-\u200D\uFEFF]/g, '');
+
+export default function MovieRenamer({ onBack, sharedLibrary, onLibraryChange }: MovieRenamerProps) {
   const [files, setFiles] = useState<FileData[]>([]);
-  const [dirHandle, setDirHandle] = useState<any>(null);
+  const [, setDirHandle] = useState<any>(null);
   const [analyzedFiles, setAnalyzedFiles] = useState<AnalyzedFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -59,10 +68,15 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
   const [filterType, setFilterType] = useState<'all' | 'to_rename' | 'correct' | 'problematic'>('all');
   const [scriptTypeToGenerate, setScriptTypeToGenerate] = useState<'windows' | 'mac' | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
-  const [selectedYear, setSelectedYear] = useState<string>('All');
+  const [selectedYear, setSelectedYear] = useState<string>('Tutti');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editYear, setEditYear] = useState('');
+  const [folderName, setFolderName] = useState(sharedLibrary?.folderName || '');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const loadedFromSharedRef = useRef(false);
 
   const toggleRowExpansion = (originalName: string) => {
     setExpandedRows(prev => ({
@@ -124,45 +138,125 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
     return foundFiles;
   };
 
-  const handleFolderSelect = async () => {
-    if (isIframe) {
-      const confirm = window.confirm("SICUREZZA BROWSER: L'accesso ai file locali è bloccato nell'anteprima. Vuoi aprire l'app in una nuova scheda per sbloccare tutte le funzionalità?");
-      if (confirm) {
-        window.open(window.location.href, '_blank');
+  const parseFileListToFileData = (fileList: File[], rootNameOverride?: string) => {
+    const foundFiles: FileData[] = [];
+    let rootFolderName = rootNameOverride || 'Cartella selezionata';
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      const name = file.name;
+      const lowerName = name.toLowerCase();
+      const rawPath = ((file as any).webkitRelativePath || '').replace(/\\/g, '/');
+
+      let path = rawPath;
+      const firstSlash = rawPath.indexOf('/');
+      if (firstSlash !== -1) {
+        if (i === 0 && !rootNameOverride) {
+          rootFolderName = rawPath.substring(0, firstSlash) || rootFolderName;
+        }
+        path = rawPath.substring(firstSlash + 1);
       }
-      return;
+
+      const hasVideoExt = VIDEO_EXTENSIONS.some(ext => lowerName.endsWith(ext));
+      const looksLikeMovie = DIRTY_PATTERN.test(lowerName) && !lowerName.endsWith('.txt') && !lowerName.endsWith('.nfo') && !lowerName.endsWith('.jpg') && !lowerName.endsWith('.srt');
+
+      if (hasVideoExt || looksLikeMovie) {
+        const lastDotIndex = name.lastIndexOf('.');
+        const nameWithoutExt = lastDotIndex !== -1 ? name.substring(0, lastDotIndex) : name;
+        const extension = lastDotIndex !== -1 ? name.substring(lastDotIndex) : '';
+        const cleanedCheck = stripZeroWidth(nameWithoutExt);
+        const isAlreadyCorrect = CORRECT_PATTERN.test(cleanedCheck) && !DIRTY_PATTERN.test(cleanedCheck);
+
+        let relativeDir = '';
+        const lastSlash = path.lastIndexOf('/');
+        if (lastSlash !== -1) {
+          relativeDir = path.substring(0, lastSlash);
+        }
+
+        foundFiles.push({
+          originalName: name,
+          relativePath: path || name,
+          relativeDir,
+          nameWithoutExt,
+          extension,
+          isAlreadyCorrect
+        });
+      }
     }
 
-    // Firefox Fallback: Se showDirectoryPicker non esiste, usiamo il vecchio input
-    if (!window.showDirectoryPicker) {
+    return { foundFiles, rootFolderName };
+  };
+
+  useEffect(() => {
+    if (loadedFromSharedRef.current || !sharedLibrary) return;
+    loadedFromSharedRef.current = true;
+
+    const loadShared = async () => {
+      if (sharedLibrary.dirHandle) {
+        setDirHandle(sharedLibrary.dirHandle);
+        setFolderName(sharedLibrary.folderName);
+        setLoading(true);
+        setError('');
+        const videoFiles = await scanDirectoryForVideos(sharedLibrary.dirHandle);
+        setFiles(videoFiles);
+        setAnalyzedFiles([]);
+        setLoading(false);
+        if (videoFiles.length === 0) {
+          setError("Nessun file video trovato in questa cartella o nelle sue sottocartelle.");
+        }
+      } else if (sharedLibrary.fileList && sharedLibrary.fileList.length > 0) {
+        setLoading(true);
+        setError('');
+        const { foundFiles, rootFolderName } = parseFileListToFileData(
+          sharedLibrary.fileList,
+          sharedLibrary.folderName
+        );
+        setFolderName(rootFolderName);
+        setFiles(foundFiles);
+        setAnalyzedFiles([]);
+        setLoading(false);
+        if (foundFiles.length === 0) {
+          setError("Nessun file video trovato nella cartella selezionata.");
+        }
+      }
+    };
+
+    loadShared();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedLibrary]);
+
+  const handleFolderSelect = async () => {
+    if (isIframe || !window.showDirectoryPicker) {
       fileInputRef.current?.click();
       return;
     }
 
     try {
       const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      const selectedName = handle.name || 'Cartella selezionata';
       setDirHandle(handle);
-      
+      setFolderName(selectedName);
+      onLibraryChange({ folderName: selectedName, dirHandle: handle, fileList: null });
+
       setLoading(true);
       setError('');
       setIsSecurityError(false);
       const videoFiles = await scanDirectoryForVideos(handle);
       setLoading(false);
-      
+
       setFiles(videoFiles);
       setAnalyzedFiles([]);
-      
+
       if (videoFiles.length === 0) {
         setError("Nessun file video trovato in questa cartella o nelle sue sottocartelle.");
       }
-    } catch (error: any) {
+    } catch (err: any) {
       setLoading(false);
-      console.error("Errore selezione cartella:", error);
-      if (error.name === 'SecurityError' || error.message?.includes('Cross origin sub frames')) {
-        setIsSecurityError(true);
-        setError("SICUREZZA BROWSER: Per rinominare i file, l'app deve avere accesso diretto al disco. Questo è bloccato nell'anteprima.");
-      } else if (error.name !== 'AbortError') {
-        setError(`Errore durante la selezione: ${error.message || 'Impossibile accedere alla cartella'}. Assicurati di non selezionare un'intera unità di sistema (es. C:).`);
+      console.error("Errore selezione cartella:", err);
+      if (err.name === 'SecurityError' || err.message?.includes('Cross origin sub frames')) {
+        fileInputRef.current?.click();
+      } else if (err.name !== 'AbortError') {
+        setError(`Errore durante la selezione: ${err.message || 'Impossibile accedere alla cartella'}. Assicurati di non selezionare un'intera unità di sistema (es. C:).`);
       }
     }
   };
@@ -170,69 +264,23 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
   const handleManualFileSelection = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
+    const filesArray: File[] = Array.from(fileList as FileList);
+    e.target.value = '';
 
     setLoading(true);
     setError('');
-    
-    const foundFiles: FileData[] = [];
-    for (let i = 0; i < fileList.length; i++) {
-        const file = fileList[i];
-        const name = file.name;
-        const lowerName = name.toLowerCase();
-        
-        const hasVideoExt = VIDEO_EXTENSIONS.some(ext => lowerName.endsWith(ext));
-        const looksLikeMovie = DIRTY_PATTERN.test(lowerName) && !lowerName.endsWith('.txt') && !lowerName.endsWith('.nfo') && !lowerName.endsWith('.jpg') && !lowerName.endsWith('.srt');
+    setDirHandle(null);
 
-        if (hasVideoExt || looksLikeMovie) {
-            const lastDotIndex = name.lastIndexOf('.');
-            const nameWithoutExt = lastDotIndex !== -1 ? name.substring(0, lastDotIndex) : name;
-            const extension = lastDotIndex !== -1 ? name.substring(lastDotIndex) : '';
-            const isAlreadyCorrect = CORRECT_PATTERN.test(nameWithoutExt) && !DIRTY_PATTERN.test(nameWithoutExt);
-
-            // webkitRelativePath ci dà il percorso relativo se disponibile.
-            // Rimuoviamo il primo segmento (il nome della cartella selezionata),
-            // poiché lo script batch verrà eseguito direttamente all'interno di quella cartella.
-            const rawPath = (file as any).webkitRelativePath || '';
-            let path = rawPath;
-            
-            const firstSlash = rawPath.indexOf('/');
-            const firstBackslash = rawPath.indexOf('\\');
-            let firstSeparator = -1;
-            if (firstSlash !== -1 && firstBackslash !== -1) {
-              firstSeparator = Math.min(firstSlash, firstBackslash);
-            } else if (firstSlash !== -1) {
-              firstSeparator = firstSlash;
-            } else if (firstBackslash !== -1) {
-              firstSeparator = firstBackslash;
-            }
-            
-            if (firstSeparator !== -1) {
-              path = rawPath.substring(firstSeparator + 1);
-            }
-
-            let relativeDir = '';
-            const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-            if (lastSlash !== -1) {
-                relativeDir = path.substring(0, lastSlash);
-            }
-            
-            foundFiles.push({
-                originalName: name,
-                relativePath: path || name,
-                relativeDir: relativeDir,
-                nameWithoutExt,
-                extension,
-                isAlreadyCorrect
-            });
-        }
-    }
+    const { foundFiles, rootFolderName } = parseFileListToFileData(filesArray);
+    setFolderName(rootFolderName);
+    onLibraryChange({ folderName: rootFolderName, dirHandle: null, fileList: filesArray });
 
     setFiles(foundFiles);
     setAnalyzedFiles([]);
     setLoading(false);
 
     if (foundFiles.length === 0) {
-        setError("Nessun file video trovato nella cartella selezionata.");
+      setError("Nessun file video trovato nella cartella selezionata.");
     }
   };
 
@@ -323,13 +371,13 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
         const data = aiData.find((d: any) => d.originalName === file.originalName);
         if (!data && specificFiles) return file; // Keep existing if not re-analyzed
 
-        const cleanTitle = (data?.cleanTitle || file.cleanTitle).replace(/[\n\r]/g, ' ');
-        const yearData = (data?.year || '').replace(/[\n\r]/g, ' ').trim();
+        const cleanTitle = stripZeroWidth((data?.cleanTitle || file.cleanTitle).replace(/[\n\r]/g, ' '));
+        const yearData = stripZeroWidth((data?.year || '').replace(/[\n\r]/g, ' ')).trim();
         const year = yearData ? ` (${yearData})` : '';
-        const originalTitle = (data?.originalTitle || '').replace(/[\n\r]/g, ' ').trim();
-        const director = (data?.director || '').replace(/[\n\r]/g, ' ').trim();
-        const actors = Array.isArray(data?.actors) ? data.actors.map((a: string) => a.replace(/[\n\r]/g, ' ').trim()).filter(Boolean) : [];
-        const edition = (data?.edition || '').replace(/[\n\r]/g, ' ').trim();
+        const originalTitle = stripZeroWidth((data?.originalTitle || '').replace(/[\n\r]/g, ' ')).trim();
+        const director = stripZeroWidth((data?.director || '').replace(/[\n\r]/g, ' ')).trim();
+        const actors = Array.isArray(data?.actors) ? data.actors.map((a: string) => stripZeroWidth(a.replace(/[\n\r]/g, ' ')).trim()).filter(Boolean) : [];
+        const edition = stripZeroWidth((data?.edition || '').replace(/[\n\r]/g, ' ')).trim();
         
         const safeTitle = cleanTitle.replace(/[<>:"/\\|?*]+/g, '').replace(/\s+/g, ' ').trim();
         const proposedName = `${safeTitle}${year}${file.extension}`;
@@ -378,6 +426,68 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
     setAnalyzedFiles(prev => prev.map(f => 
       f.originalName === originalName ? { ...f, selected: !f.selected } : f
     ));
+  };
+
+  const startInlineEdit = (file: AnalyzedFile) => {
+    setEditingKey(file.originalName);
+    setEditTitle(file.cleanTitle);
+    setEditYear(getYearString(file.year));
+  };
+
+  const cancelInlineEdit = () => {
+    setEditingKey(null);
+    setEditTitle('');
+    setEditYear('');
+  };
+
+  const saveInlineEdit = (originalName: string) => {
+    const safeTitle = stripZeroWidth(editTitle)
+      .replace(/[<>:"/\\|?*\n\r]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const safeYear = stripZeroWidth(editYear).replace(/[^\d]/g, '').slice(0, 4);
+
+    if (!safeTitle) return;
+
+    setAnalyzedFiles(prev => {
+      const updated = prev.map(f => {
+        if (f.originalName !== originalName) return f;
+        const proposedName = `${safeTitle}${safeYear ? ` (${safeYear})` : ''}${f.extension}`;
+        const isAlreadyCorrect = proposedName === f.originalName && CORRECT_PATTERN.test(`${safeTitle}${safeYear ? ` (${safeYear})` : ''}`);
+        return {
+          ...f,
+          cleanTitle: safeTitle,
+          year: safeYear,
+          proposedName,
+          isAlreadyCorrect,
+          selected: proposedName !== f.originalName
+        };
+      });
+
+      return updated.map(file => {
+        const collidesWithExisting =
+          file.originalName !== file.proposedName &&
+          updated.some(other => other.originalName !== file.originalName && other.originalName === file.proposedName);
+        const collidesWithProposed =
+          file.originalName !== file.proposedName &&
+          updated.some(
+            other =>
+              other.originalName !== file.originalName &&
+              other.relativeDir === file.relativeDir &&
+              other.proposedName === file.proposedName
+          );
+        const hasConflict = collidesWithExisting || collidesWithProposed;
+        return {
+          ...file,
+          hasConflict,
+          selected: hasConflict ? false : file.selected
+        };
+      });
+    });
+
+    setEditingKey(null);
+    setEditTitle('');
+    setEditYear('');
   };
 
   const generateScript = (os: 'windows' | 'mac') => {
@@ -565,7 +675,7 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
     if (!statusMatch) return false;
     
     const fileYear = getYearString(f.year || '');
-    const yearMatch = selectedYear === 'All' || fileYear === selectedYear;
+    const yearMatch = selectedYear === 'Tutti' || fileYear === selectedYear;
     if (!yearMatch) return false;
 
     if (!searchQuery || searchQuery.trim() === '') return true;
@@ -664,14 +774,14 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
         <header className="text-center space-y-4">
           <div className="space-y-2">
             <h2 className="text-4xl md:text-5xl font-bold tracking-tight">
-              AI Movie <span className="text-blue-500">Renamer</span>
+              Rinomina <span className="text-blue-500">Film</span>
             </h2>
             <p className="text-sm font-medium text-neutral-500 uppercase tracking-widest">
               Progettato e sviluppato da Fiore Luongo
             </p>
           </div>
           <p className="text-neutral-400 text-lg max-w-2xl mx-auto">
-            Seleziona la tua cartella dei film. L'Intelligenza Artificiale analizzerà i nomi dei file disordinati e genererà uno script sicuro per rinominarli con Titolo e Anno corretti.
+            Seleziona la tua cartella dei film. L&apos;Intelligenza Artificiale verificherà i titoli e gli anni online e genererà uno script sicuro per rinominarli.
           </p>
         </header>
 
@@ -692,7 +802,7 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
             className="inline-flex items-center gap-3 bg-white text-black px-8 py-4 rounded-full font-semibold text-lg hover:bg-neutral-200 transition-colors"
           >
             <FolderOpen className="w-6 h-6" />
-            Seleziona Cartella "Films"
+            {folderName ? `Cambia Cartella (${folderName})` : 'Seleziona Cartella Film'}
           </button>
           
           {files.length > 0 && analyzedFiles.length === 0 && (
@@ -824,7 +934,7 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
                       onChange={(e) => setSelectedYear(e.target.value)}
                       className="bg-transparent text-white text-sm focus:outline-none cursor-pointer"
                     >
-                      <option value="All">Tutti</option>
+                      <option value="Tutti">Tutti</option>
                       {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
                     </select>
                   </div>
@@ -991,18 +1101,75 @@ export default function MovieRenamer({ onBack }: { onBack: () => void }) {
                           {file.originalName}
                         </td>
                         <td className={`p-4 font-medium break-all ${file.isAlreadyCorrect || file.originalName === file.proposedName ? 'text-neutral-500' : 'text-green-400'}`}>
-                          <div className="flex items-center justify-between gap-2">
-                            <span>{file.proposedName}</span>
-                            {(file.originalTitle || file.director || (file.actors && file.actors.length > 0) || file.edition || file.year) && (
-                              <button 
-                                onClick={() => toggleRowExpansion(file.originalName)} 
-                                className="p-1.5 hover:bg-neutral-800/80 rounded-md text-neutral-400 hover:text-white transition-colors flex-shrink-0"
-                                title="Mostra/Nascondi Metadati"
-                              >
-                                {expandedRows[file.originalName] ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                              </button>
-                            )}
-                          </div>
+                          {editingKey === file.originalName ? (
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 font-sans">
+                              <input
+                                type="text"
+                                value={editTitle}
+                                onChange={(e) => setEditTitle(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') saveInlineEdit(file.originalName);
+                                  if (e.key === 'Escape') cancelInlineEdit();
+                                }}
+                                placeholder="Titolo del film"
+                                className="flex-1 bg-neutral-950 border border-blue-500/60 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                                autoFocus
+                              />
+                              <input
+                                type="text"
+                                value={editYear}
+                                onChange={(e) => setEditYear(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') saveInlineEdit(file.originalName);
+                                  if (e.key === 'Escape') cancelInlineEdit();
+                                }}
+                                placeholder="Anno"
+                                className="w-20 bg-neutral-950 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:border-blue-500 focus:outline-none"
+                              />
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => saveInlineEdit(file.originalName)}
+                                  className="p-1.5 bg-green-600 hover:bg-green-500 text-white rounded-lg transition-colors"
+                                  title="Conferma modifica"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={cancelInlineEdit}
+                                  className="p-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-lg transition-colors"
+                                  title="Annulla"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <span>{file.proposedName}</span>
+                              <div className="flex items-center gap-1 flex-shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => startInlineEdit(file)}
+                                  className="p-1.5 hover:bg-neutral-800/80 rounded-md text-neutral-400 hover:text-blue-400 transition-colors"
+                                  title="Modifica titolo o anno"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                {(file.originalTitle || file.director || (file.actors && file.actors.length > 0) || file.edition || file.year) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRowExpansion(file.originalName)}
+                                    className="p-1.5 hover:bg-neutral-800/80 rounded-md text-neutral-400 hover:text-white transition-colors"
+                                    title="Mostra/Nascondi dettagli"
+                                  >
+                                    {expandedRows[file.originalName] ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
                           <AnimatePresence>
                             {expandedRows[file.originalName] && (
                               <motion.div

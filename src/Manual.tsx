@@ -35,45 +35,42 @@ export default function Manual({ onBack }: { onBack: () => void }) {
           </div>
 
           <section className="space-y-4">
-            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-blue-500 pl-4">1. Movie Renamer</h3>
+            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-blue-500 pl-4">1. Rinomina Film</h3>
             <p className="leading-relaxed">
-              Il <strong>Movie Renamer</strong> utilizza l'Intelligenza Artificiale per analizzare i nomi dei file video disordinati (es. <code className="bg-neutral-900 print:bg-gray-100 px-1 rounded text-sm">Il.Gladiatore.1080p.ITA.ENG.mkv</code>) e trasformarli in formati puliti e standardizzati (es. <code className="bg-neutral-900 print:bg-gray-100 px-1 rounded text-sm">Il Gladiatore (2000).mkv</code>).
+              La sezione <strong>Rinomina Film</strong> utilizza l&apos;Intelligenza Artificiale con ricerca web verificata per analizzare i nomi dei file video disordinati (es. <code className="bg-neutral-900 print:bg-gray-100 px-1 rounded text-sm">Il.Gladiatore.1080p.ITA.ENG.mkv</code>) e trasformarli in formati puliti (es. <code className="bg-neutral-900 print:bg-gray-100 px-1 rounded text-sm">Il Gladiatore (2000).mkv</code>).
             </p>
             <ul className="list-disc pl-6 space-y-2">
-              <li><strong>Seleziona Cartella:</strong> Clicca per scegliere la cartella contenente i tuoi film. Il browser ti chiederà il permesso di accedere alla cartella (File System Access API).</li>
-              <li><strong>Analizza:</strong> L'IA leggerà i nomi, rimuoverà le etichette tecniche (risoluzione, codec, lingua) e cercherà di dedurre l'anno di uscita se mancante.</li>
-              <li><strong>Risoluzione Conflitti:</strong> Se due file ottengono lo stesso nome, l'app ti avviserà.</li>
-              <li><strong>Rinomina Diretta:</strong> Cliccando su "Applica Rinomina Ora", l'app rinominerà i file <strong>direttamente sul tuo hard disk</strong> in modo istantaneo, senza bisogno di script esterni!</li>
+              <li><strong>Cartella Condivisa:</strong> Scegli la cartella una sola volta: verrà ricordata automaticamente anche in Catalogo Film e Modifica Metadati.</li>
+              <li><strong>Modifica Manuale Rapida:</strong> Puoi cliccare sull&apos;icona matita accanto a qualsiasi nome proposto per correggere titolo o anno con controllo automatico dei conflitti.</li>
+              <li><strong>Script Sicuri:</strong> Scarica lo script per Windows (<code>.bat</code>) o Mac/Linux (<code>.sh</code>) e avvialo nella cartella dei film.</li>
             </ul>
           </section>
 
           <section className="space-y-4">
-            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-emerald-500 pl-4">2. Edit Metadata</h3>
+            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-emerald-500 pl-4">2. Modifica Metadati</h3>
             <p className="leading-relaxed">
-              La sezione <strong>Edit Metadata</strong> ti permette di scaricare informazioni dettagliate (trama, attori, locandina) e salvarle direttamente accanto ai tuoi film.
+              La sezione <strong>Modifica Metadati</strong> cerca trama, cast, date e copertine verificate tramite ricerca web e li salva direttamente nei tuoi file.
             </p>
             <ul className="list-disc pl-6 space-y-2">
-              <li><strong>Seleziona Cartella e Video:</strong> Scegli la cartella e seleziona il video dal menu a tendina.</li>
-              <li><strong>Ricerca IA:</strong> Inserisci il titolo e clicca "Cerca Metadati con IA". L'IA compilerà automaticamente i campi in Italiano o Inglese.</li>
-              <li><strong>Locandina:</strong> Usa l'icona di upload per caricare una locandina dal tuo PC.</li>
-              <li><strong>Salvataggio Diretto:</strong> Cliccando "Save Metadata", l'app creerà automaticamente il file <strong>.nfo</strong> e salverà la <strong>locandina</strong> (poster.jpg) direttamente nella cartella del film sul tuo PC.</li>
+              <li><strong>Scrittura Diretta nel Film:</strong> Incorpora titolo, data, genere, regia, sceneggiatori, cast, descrizione e locandina direttamente nei file <code>.mp4</code>, <code>.m4v</code>, <code>.mov</code>, <code>.mkv</code> e <code>.webm</code>.</li>
+              <li><strong>File .nfo e Copertine:</strong> Puoi anche salvare i file <code>.nfo</code>, <code>poster.jpg</code> e <code>fanart.jpg</code> per Kodi, Plex o Jellyfin.</li>
+              <li><strong>Fonti Verificate:</strong> Ogni ricerca mostra i link alle fonti trovate sul web e ti avvisa se un&apos;immagine va caricata manualmente dal PC.</li>
             </ul>
           </section>
 
           <section className="space-y-4">
-            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-purple-500 pl-4">3. Movie Catalog</h3>
+            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-purple-500 pl-4">3. Catalogo Film</h3>
             <p className="leading-relaxed">
-              Il <strong>Movie Catalog</strong> è la tua dashboard personale in stile Netflix.
+              Il <strong>Catalogo Film</strong> mostra la tua collezione con locandine in formato verticale 2:3, filtri per tutti i generi salvati nei file <code>.nfo</code> e apertura rapida.
             </p>
             <ul className="list-disc pl-6 space-y-2">
-              <li><strong>Carica Libreria:</strong> Seleziona la cartella principale dove tieni i tuoi film.</li>
-              <li><strong>Scansione:</strong> L'app cercherà automaticamente i file video, leggerà i file .nfo e le locandine che hai creato con l'Edit Metadata.</li>
-              <li><strong>Visualizzazione:</strong> Goditi la tua collezione in una bellissima griglia visiva. Clicca su una locandina per leggere trama, cast e dettagli.</li>
+              <li><strong>Compatibilità Totale:</strong> Legge video, file <code>.nfo</code>, locandine e sfondi sia in accesso diretto sia in modalità anteprima.</li>
+              <li><strong>Modifica con un Clic:</strong> Dalla scheda di qualsiasi film puoi premere &quot;Modifica Metadati&quot; per aprirlo subito nell&apos;editor.</li>
             </ul>
           </section>
 
           <section className="space-y-4">
-            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-purple-500 pl-4">3. Installazione in Locale (Per Sviluppatori)</h3>
+            <h3 className="text-2xl font-bold text-white print:text-black border-l-4 border-purple-500 pl-4">4. Installazione in Locale (Per Sviluppatori)</h3>
             <p className="leading-relaxed">
               Se desideri eseguire questo progetto sul tuo computer locale, segui questi passaggi:
             </p>
