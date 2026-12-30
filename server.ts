@@ -383,7 +383,32 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false
+      },
+      plugins: [
+        {
+          name: 'disable-hmr-client-ws',
+          enforce: 'post',
+          transform(code, id) {
+            const normalizedId = id.replace(/\\/g, '/');
+            if (
+              normalizedId.includes('vite/dist/client/client.mjs') &&
+              code.includes('transport.connect(createHMRHandler(handleMessage));')
+            ) {
+              return {
+                code: code.replace(
+                  'transport.connect(createHMRHandler(handleMessage));',
+                  '/* HMR WebSocket disabled in middleware mode */'
+                ),
+                map: null
+              };
+            }
+          }
+        }
+      ],
       appType: 'spa'
     });
     app.use(vite.middlewares);
